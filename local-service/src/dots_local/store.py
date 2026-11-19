@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 import time
@@ -80,8 +81,6 @@ class Store:
             with output.open("x") as f:
                 f.write(token + "\n")
                 f.flush()
-                import os
-
                 os.fsync(f.fileno())
             self.set("host", fingerprint(token))
             self.set("offered", self.value("ack", 0))
@@ -137,7 +136,21 @@ class Store:
         ).fetchall()
         if rows:
             self.set("offered", rows[-1]["seq"])
-        return [dict(sequence=r["seq"], id=r["eid"], **json.loads(r["data"])) for r in rows]
+        result = []
+        for row in rows:
+            item = dict(sequence=row["seq"], id=row["eid"], **json.loads(row["data"]))
+            if item.get("artifact_ids"):
+                item["attachments"] = [
+                    dict(
+                        self.db.execute(
+                            "SELECT id,name,status,size,sha AS sha256 FROM files WHERE id=?",
+                            (ident,),
+                        ).fetchone()
+                    )
+                    for ident in item["artifact_ids"]
+                ]
+            result.append(item)
+        return result
 
     def acknowledge(self, seq):
         if seq > int(self.value("offered", 0)):
@@ -165,6 +178,7 @@ class Store:
                     self.set("unmatched", int(self.value("unmatched", 0)) + 1)
                     return
                 local = msg["id"]
+                correlation = json.loads(msg["payload"]).get("correlation_id")
                 reply = {"reply": "replied", "cancel": "cancelled"}.get(r.kind, msg["reply"])
                 self.db.execute(
                     "UPDATE messages SET "
@@ -184,6 +198,7 @@ class Store:
                 r.id,
                 r.kind,
                 message_id=local,
+                correlation_id=correlation if local else None,
                 request_id=r.request_id,
                 text=r.text,
                 artifact_ids=ids,

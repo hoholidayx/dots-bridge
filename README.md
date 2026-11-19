@@ -11,6 +11,8 @@ dots-bridge connects to a dot as one of those apps, so your own application can 
 
 <a id="features"></a>
 
+For the standalone Mac host, see the [local service setup and host API](local-service/README.md).
+
 ## 💎 Features
 
 - **Two-way messaging** — Send requests and receive replies or push messages from dots.

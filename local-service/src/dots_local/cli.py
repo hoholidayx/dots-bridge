@@ -88,7 +88,13 @@ def main():
     elif a.action == "serve":
         from .api import create_app
 
-        uvicorn.run(create_app(d), host="127.0.0.1", port=settings(d)["port"], access_log=False)
+        uvicorn.run(
+            create_app(d),
+            host="127.0.0.1",
+            port=settings(d)["port"],
+            access_log=False,
+            timeout_graceful_shutdown=5,
+        )
     elif a.action == "host":
         s = Store(d)
         try:

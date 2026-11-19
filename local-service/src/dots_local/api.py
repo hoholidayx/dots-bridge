@@ -26,11 +26,8 @@ async def body(request):
 
 
 def token(request):
-    return (
-        request.headers.get("authorization", "").removeprefix("Bearer ")
-        if request.headers.get("authorization", "").startswith("Bearer ")
-        else ""
-    )
+    scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+    return credential if scheme.lower() == "bearer" else ""
 
 
 def create_app(directory, client=None):

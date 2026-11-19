@@ -109,3 +109,28 @@ async def test_host_handoff_receipts_and_restart(tmp_path):
         assert (await c.get("/v1/events")).json() == {"events": []}
         assert (await c.get("/v1/messages/" + ident)).json()["reply"] == "replied"
         assert cursor == 3
+
+
+def test_overlapping_requests_cancel_and_out_of_order_replies(tmp_path):
+    from dots_local.store import Store, Submission
+
+    (tmp_path / "host.token").write_text("fixture")
+    s = Store(tmp_path)
+    with s.db:
+        s.set("ready", 1)
+        old = s.submit(Submission(text="older", idempotency_key="1"))
+        new = s.submit(Submission(text="newer", idempotency_key="2"))
+        s.db.execute("UPDATE messages SET attempted=1")
+    s.receive(receipt(1, "progress", "remote-new", {"instance": s.instance, "local_id": new}))
+    cancel = receipt(
+        2, "cancel", "remote-old", {"instance": s.instance, "local_id": old}
+    ).model_copy(update={"superseded_by": "remote-new"})
+    s.receive(cancel)
+    s.receive(cancel)
+    s.receive(receipt(3, "reply", "remote-new"))
+    s.receive(receipt(4, "reply", "legacy"))
+    assert s.message(old)["reply"] == "cancelled"
+    assert s.message(new)["reply"] == "replied"
+    assert [e["message_id"] for e in s.batch()] == [new, old, new]
+    assert s.value("unmatched") == "1"
+    s.db.close()

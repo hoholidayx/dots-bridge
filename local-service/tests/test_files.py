@@ -108,3 +108,57 @@ async def test_storage_failures(tmp_path, monkeypatch):
     assert s.batch()[0]["kind"] == "attachment_unavailable"
     await files.http.aclose()
     s.db.close()
+
+
+async def test_restore_pending_archive_without_a_host(tmp_path):
+    import shutil
+
+    from dots_bridge.models import ReceivedMessage
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "host.token").write_text("fixture")
+    remote = "art_" + "2" * 32
+    store = Store(source)
+    store.receive(
+        ReceivedMessage(
+            id="push-1",
+            sequence=1,
+            kind="push",
+            request_id=None,
+            channel="default",
+            text="",
+            metadata={},
+            received_at="now",
+            artifact_ids=[remote],
+        )
+    )
+    original_id = store.batch()[0]["artifact_ids"][0]
+    store.db.close()
+    dest = tmp_path / "restore"
+    shutil.copytree(source, dest)
+    (dest / "files").mkdir()
+    (dest / "files/.part-interrupted").write_bytes(b"partial")
+    saved = Store(dest)
+
+    async def grant(ident):
+        return dict(
+            download_url="https://demo.r2.cloudflarestorage.com/x",
+            artifact_id=ident,
+            size_bytes=2,
+            filename="复原",
+            content_type="text/plain",
+        )
+
+    files = Files(saved, SimpleNamespace(get_artifact_download=grant))
+    await files.http.aclose()
+    files.http = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"ok"))
+    )
+    await files.archive()
+    assert not (dest / "files/.part-interrupted").exists()
+    assert (dest / "files" / original_id).read_bytes() == b"ok"
+    assert [item["kind"] for item in saved.batch()] == ["push", "attachment_ready"]
+    assert saved.batch()[0]["attachments"][0]["status"] == "ready"
+    await files.http.aclose()
+    saved.db.close()

@@ -18,7 +18,7 @@ class Runtime:
         self.channel = config["channel"]
         self.selection = config.get("subscription_id")
         self.subscription = None
-        self.health = {}
+        self.health = {"transport": config.get("mode", "fixture")}
         self.tasks = []
         self.files = Files(store, client)
 
@@ -60,7 +60,6 @@ class Runtime:
     async def monitor(self):
         if not self.client.receiving:
             await self.connect()
-        self.subscription = None
         subs = [
             x["id"]
             for x in await self.client.list_subscriptions()
@@ -69,8 +68,7 @@ class Runtime:
         self.health["subscription"] = (
             "active" if len(subs) == 1 else ("missing" if not subs else "ambiguous")
         )
-        if len(subs) == 1:
-            self.subscription = subs[0]
+        self.subscription = subs[0] if len(subs) == 1 else None
         return 5
 
     async def send(self):
@@ -125,13 +123,21 @@ class Runtime:
                 and code not in ("no_subscription", "artifact_not_uploaded")
             )
             with self.s.db:
-                if terminal:
+                if code == "no_subscription":
+                    self.subscription = None
                     self.s.db.execute(
+                        "UPDATE messages SET attempted=NULL,subscription=NULL WHERE id=? "
+                        "AND request IS NULL",
+                        (ident,),
+                    )
+                if terminal:
+                    changed = self.s.db.execute(
                         "UPDATE messages SET reply='failed',problem=? WHERE id=? AND "
                         "reply='pending'",
                         (code, ident),
                     )
-                    self.s.event("status-" + ident, "failed", message_id=ident, problem=code)
+                    if changed.rowcount:
+                        self.s.event("status-" + ident, "failed", message_id=ident, problem=code)
                 else:
                     self.s.db.execute(
                         "UPDATE messages SET due=?,problem=? WHERE id=? AND reply='pending'",

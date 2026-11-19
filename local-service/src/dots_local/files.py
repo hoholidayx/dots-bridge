@@ -3,6 +3,7 @@ import hashlib
 import os
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
@@ -29,6 +30,8 @@ class Files:
         self.client = client
         self.directory = store.directory / "files"
         self.directory.mkdir(exist_ok=True, mode=0o700)
+        for part in self.directory.glob(".part-*"):
+            part.unlink()
         self.http = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False)
 
     @contextmanager
@@ -37,8 +40,6 @@ class Files:
             try:
                 yield f
             finally:
-                from pathlib import Path
-
                 Path(f.name).unlink(missing_ok=True)
 
     async def save(self, f, chunks, expected=None):

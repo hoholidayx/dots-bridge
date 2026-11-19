@@ -26,12 +26,15 @@ class Manager:
 
     def identity(self, pid):
         ps = subprocess.run(
-            ["ps", "-ww", "-p", str(pid), "-o", "lstart=,command="],
+            ["ps", "-ww", "-p", str(pid), "-o", "stat=,lstart=,command="],
             env={**os.environ, "LC_ALL": "C"},
             capture_output=True,
             text=True,
         )
-        return ps.stdout.strip()
+        fields = ps.stdout.strip().split(None, 1)
+        if len(fields) != 2 or fields[0].startswith("Z"):
+            return None
+        return fields[1]
 
     def owned(self):
         if not self.record.exists():
@@ -43,12 +46,13 @@ class Manager:
         current = self.identity(pid)
         if not current:
             return None
-        if (
-            current != r["identity"]
-            or not current.endswith(" " + " ".join(self.args))
-            or os.getpgid(pid) != pid
-        ):
+        if current != r["identity"] or not current.endswith(" " + " ".join(self.args)):
             raise RuntimeError("PID ownership mismatch")
+        try:
+            if os.getpgid(pid) != pid:
+                raise RuntimeError("PID process group mismatch")
+        except ProcessLookupError:
+            return None
         return pid
 
     def available(self):
@@ -85,9 +89,10 @@ class Manager:
     def stop(self):
         pid = self.owned()
         if pid:
+            identity = json.loads(self.record.read_text())["identity"]
             os.kill(pid, signal.SIGTERM)
             deadline = time.monotonic() + 20
-            while self.owned() == pid:
+            while self.identity(pid) == identity:
                 if time.monotonic() > deadline:
                     raise RuntimeError("Stop timed out")
                 time.sleep(0.1)
@@ -117,7 +122,11 @@ class Manager:
             end = time.monotonic() + 25
             while time.monotonic() < end and child.poll() is None:
                 identity = self.identity(child.pid)
-                if identity.endswith(" " + " ".join(self.args)) and self.healthy(child.pid):
+                if (
+                    identity
+                    and identity.endswith(" " + " ".join(self.args))
+                    and self.healthy(child.pid)
+                ):
                     tmp = self.record.with_suffix(".tmp")
                     tmp.write_text(
                         json.dumps(

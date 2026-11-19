@@ -82,6 +82,8 @@ ChatGPT 使用公网 `/mcp` 和 OAuth 路径。
 
 应用通过私有连接访问 `/api/*`，并使用 Bridge 的应用 API 密钥鉴权。Aion 的 Base URL 使用 `http://127.0.0.1:18765`。切换底层路径时沿用该地址和 Aion 数据目录，原有收件游标和请求关联即可继续使用。
 
+Novia 的日常入口是 [Dots 本地服务](local-service/README.md)。宿主连接 Mac 的 `127.0.0.1:18767`，本地服务使用受信证书直连 NAS。下面的 `18765` 中转保留给旧应用及手动 SSH 应急。
+
 ### 经 NAS 和 Tailscale
 
 应用主机在局域网内连接 NAS。NAS 和 VPS 加入同一个 Tailscale 网络，应用主机只需能访问 NAS。

@@ -1,0 +1,83 @@
+# Dots 本地服务
+
+一台 Mac 为一个所有者维护一个 Dot 收件箱。宿主通过本地 HTTP 发送消息、读取事件和下载附件。服务在宿主离线期间继续接收回复、归档主动推送和附件。远端上下文由 Dot 维护。
+
+## 安装与启动
+
+从本目录运行。Python 版本见 `.python-version`，客户端由同一仓库的父包提供。
+
+```sh
+uv sync --locked
+.venv/bin/dots-local init --relay ../../local/dots-bridge --bridge-token-file /path/to/private/bridge.token
+./manage.py start
+.venv/bin/dots-local status
+```
+
+`init` 用于新的空目录。默认数据目录为 Novia 的 `local/dots-local-service/`。可通过 `DOTS_LOCAL_DIR` 或命令前置参数 `--data` 指定。初始化导入现有 NAS 地址与受信证书，并复制应用 token。配置保存在 `config.json`，包含 NAS 地址和端口、上游模式、应用监听端口、channel 和可选的固定 subscription_id。修改配置后重启。证书轮换时从可信管理通道更新 `nas.crt`。
+
+管理脚本支持 `start`、`stop`、`restart`、`status`。默认监听 `127.0.0.1:18767`，标准输出和错误保存在数据目录的 `service.log`。状态检查核验进程身份、端口归属与本地健康。宿主 API 的 status 另外显示上游、订阅、待发、未读和待归档数量。没有订阅时在目标 Dot 上订阅 `default` 的 `app.message.created`；有多个匹配时设置 `subscription_id`。
+
+## 宿主接入
+
+宿主只需端口和专用凭据。单独运行宿主时使用 `dots-local --port 18767 --token-file /private/host.token COMMAND`。本机管理员可将初始 `host.token` 安全交给宿主。避免向宿主分发整个服务数据目录；同一系统账户下能直接读取该目录的程序属于同一信任域。
+
+```sh
+.venv/bin/dots-local upload ./report.txt
+.venv/bin/dots-local send '请核对这份附件' --key job-123 --correlation-id thread-9 --attachment LOCAL_ATTACHMENT_ID
+.venv/bin/dots-local status LOCAL_MESSAGE_ID
+.venv/bin/dots-local inbox --wait 20
+.venv/bin/dots-local download LOCAL_ATTACHMENT_ID ./downloaded-report.txt
+.venv/bin/dots-local ack LAST_PROCESSED_SEQUENCE
+```
+
+接管由本地管理员执行。输出文件须为新文件。命令完成后旧 token 即失效，新宿主从同一个 ACK 位置继续。旧 token 的副本不能确认事件。管理员 CLI 随后也应指定新 token 文件，或用新文件替换数据目录的 `host.token`。
+
+```sh
+.venv/bin/dots-local host takeover --output /private/new-host.token
+.venv/bin/dots-local --token-file /private/new-host.token inbox
+```
+
+### HTTP API
+
+除 `GET /health` 外，端点使用 `Authorization: Bearer <host-token>`。JSON 业务错误包含 `error` 字段。CLI 与宿主使用相同的端点。
+
+| 方法与路径 | 输入与结果 |
+| --- | --- |
+| POST /v1/attachments?filename=NAME | 请求正文为原始字节，Content-Type 可指定媒体类型。返回 201 和本地 `id`。文件超过 20 MiB 返回 413。 |
+| POST /v1/messages | JSON 包含 `text`、`artifact_ids`、必填 `idempotency_key` 和可选 `correlation_id`。支持纯附件，最多四个有序 ID。202 返回持久化的本地 `id`。同键同内容重试返回同一 ID，冲突返回 409。 |
+| GET /v1/messages/{id} | 返回本地 ID、远端 request_id、delivery、reply、problem 和原始提交内容。远端 accepted 表示 webhook 接受投递；replied 表示已收到最终答复。 |
+| GET /v1/events?wait=SECONDS | wait 为 0 至 30 秒。读取共享已确认位置后的最多 100 条，响应为 `{"events":[...]}`。每条含稳定 id、sequence 和 kind，消息包含 text、message_id、request_id、关联标记及有序附件 ID。push 没有关联请求。 |
+| POST /v1/events/ack | `{"sequence":整数}` 确认当前宿主已读批次的连续前缀。先完成自己的持久处理再确认，重复投递按事件 ID 去重。 |
+| GET /v1/attachments/{id} | 成功时返回下载文件与 X-Content-SHA256；归档中返回 409，归档时发现源对象已丢失或改变返回 410。 |
+| GET /v1/status | 本地队列与连接诊断。 |
+| GET /health | 本地 HTTP 和数据库可读取时返回 200。 |
+
+首次初始化分页找到接管时的收件末尾，基线就绪前发件返回 503。此后断线时仍可在本地排队。发送状态有临时网络错误时继续重试；已尝试投递超过一小时且缺少可确认远端 ID 的消息进入 `needs_review`，先核对远端记录再决定是否另发。接收到的替代取消呈现为 `cancel` 事件。宿主读取超时只结束本次读取。
+
+服务将附件任务和原始收件一起提交到 SQLite，再确认上游。附件下载独立进行，完成时出现 `attachment_ready`；临时错误会重试，已确认丢失的源对象产生 `attachment_unavailable`。本地会保留 ACK 过的记录和归档原件。按磁盘余量安排备份；当前版本不会自动删除历史或已上传的临时业务文件。
+
+## SSH 应急与回滚
+
+日常使用 `nas_https`，新进程直连 NAS。应急时从本目录执行以下步骤。
+
+1. 使用 `../scripts/manage-tunnel.py start --transport ssh`，通过 status 确认显示 `via ssh`。如旧 NAS relay 正在管理同一端口，显式使用 `restart --transport ssh` 切换。
+2. 将私有配置的 `mode` 改为 `ssh_loopback`，运行 `./manage.py restart` 和 `.venv/bin/dots-local status`。传输切换使用同一数据库和消费身份。
+3. NAS 恢复后将 `mode` 改回 `nas_https`，重启并确认订阅正常，再用 `../scripts/manage-tunnel.py stop` 关闭 SSH 转发。
+
+需要回退至旧应用直连流程时，停止本地服务，保留数据目录，用 `../scripts/manage-tunnel.py start --transport nas` 恢复旧入口。已落盘但尚未发出的本地请求会在下次启动本服务时续发。
+
+## 备份与恢复
+
+停止本服务并确认进程退出后，将**整个私有数据目录**复制到受保护的位置，包括配置、证书、凭据、数据库及可能存在的 WAL、附件目录。恢复到新目录后，以 `DOTS_LOCAL_DIR` 指向副本启动。只有一个实例可以使用同一份 Bridge 消费身份；原实例需要保持停止。恢复保留副本时刻的宿主凭据和未读位置，必要时重新 takeover。服务补读从副本游标到远端已确认位置的事件。备份之后才在本地创建且未进入备份的发件或宿主确认无法从副本还原。
+
+## 开发验证
+
+```sh
+uv sync --locked
+uv run --locked pytest -q
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv build
+```
+
+自动测试使用临时 SQLite、受控 HTTP/TLS 和对象传输 fixture。真实联验另外使用部署的 default 订阅和私有 R2，凭据保存在源码目录之外。
