@@ -38,7 +38,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY,v TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS messages(
                 id TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, payload TEXT NOT NULL,
-                request TEXT UNIQUE, subscription TEXT, delivery TEXT NOT NULL DEFAULT 'local_queued',
+                request TEXT UNIQUE, subscription TEXT,
+                delivery TEXT NOT NULL DEFAULT 'local_queued',
                 reply TEXT NOT NULL DEFAULT 'pending', problem TEXT, attempted REAL,
                 due REAL NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS messages_due ON messages(reply,due);
@@ -46,7 +47,8 @@ class Store:
                 id TEXT PRIMARY KEY, remote TEXT UNIQUE, status TEXT NOT NULL, name TEXT,
                 mime TEXT, size INTEGER, sha TEXT, md5 TEXT, due REAL NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS events(
-                seq INTEGER PRIMARY KEY AUTOINCREMENT, eid TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, eid TEXT NOT NULL UNIQUE,
+                data TEXT NOT NULL);
         """)
         with self.db:
             self.db.execute(
@@ -155,7 +157,8 @@ class Store:
                 ).fetchone()
                 if not msg and r.metadata.get("instance") == self.instance:
                     msg = self.db.execute(
-                        "SELECT * FROM messages WHERE id=? AND request IS NULL AND attempted IS NOT NULL",
+                        "SELECT * FROM messages WHERE id=? AND request IS NULL AND "
+                        "attempted IS NOT NULL",
                         (r.metadata.get("local_id"),),
                     ).fetchone()
                 if not msg:
@@ -164,7 +167,8 @@ class Store:
                 local = msg["id"]
                 reply = {"reply": "replied", "cancel": "cancelled"}.get(r.kind, msg["reply"])
                 self.db.execute(
-                    "UPDATE messages SET request=?,delivery='accepted',reply=?,problem=NULL WHERE id=?",
+                    "UPDATE messages SET "
+                    "request=?,delivery='accepted',reply=?,problem=NULL WHERE id=?",
                     (r.request_id, reply, local),
                 )
             ids = []

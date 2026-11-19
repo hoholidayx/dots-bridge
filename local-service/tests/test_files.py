@@ -1,0 +1,110 @@
+import errno
+import hashlib
+import os
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from dots_bridge import BridgeError
+from dots_bridge.artifacts import MAX_ARTIFACT_BYTES
+from dots_bridge.models import MessageContent
+from pydantic import ValidationError
+
+from dots_local.files import Files
+from dots_local.store import Store
+
+
+async def parts(data):
+    yield data
+
+
+@pytest.mark.parametrize("data,name", [(b"", "empty"), (b"local content", "记录.bin")])
+async def test_upload_and_archive(tmp_path, data, name):
+    (tmp_path / "host.token").write_text("fixture")
+    store = Store(tmp_path)
+    remote = "art_" + "1" * 32
+    url = "https://demo.r2.cloudflarestorage.com/fixture"
+    uploads = []
+
+    async def grant(**params):
+        uploads.append(params)
+        return dict(
+            status="pending",
+            artifact_id=remote,
+            upload_url=url,
+            required_headers={"Content-MD5": params["content_md5"]},
+        )
+
+    download_count = 0
+
+    async def dl(ident):
+        assert ident == remote
+        return dict(
+            download_url=url,
+            artifact_id=remote,
+            size_bytes=len(data),
+            filename=name,
+            content_type="application/octet-stream",
+        )
+
+    files = Files(store, SimpleNamespace(request_artifact_upload=grant, get_artifact_download=dl))
+
+    def transfer(req):
+        nonlocal download_count
+        assert "authorization" not in req.headers
+        if req.method == "PUT":
+            assert req.content == data
+            return httpx.Response(412)
+        download_count += 1
+        return httpx.Response(403 if download_count == 1 else 200, content=data)
+
+    await files.http.aclose()
+    files.http = httpx.AsyncClient(transport=httpx.MockTransport(transfer))
+    ident = await files.accept("fixture", name, "application/octet-stream", parts(data))
+    assert await files.upload_ids([ident]) == [remote]
+    assert (files.directory / ident).read_bytes() == data
+    with store.db:
+        store.db.execute("UPDATE files SET remote=NULL WHERE id=?", (ident,))
+        store.db.execute(
+            "INSERT INTO files(id,remote,status) VALUES ('incoming',?,'pending')", (remote,)
+        )
+    with pytest.raises(httpx.HTTPStatusError):
+        await files.archive()
+    with store.db:
+        store.db.execute("UPDATE files SET due=0")
+    await files.archive()
+    assert files.lookup("incoming")["sha"] == hashlib.sha256(data).hexdigest()
+    await files.http.aclose()
+    store.db.close()
+
+
+async def test_storage_failures(tmp_path, monkeypatch):
+    (tmp_path / "host.token").write_text("fixture")
+    s = Store(tmp_path)
+
+    async def missing(_):
+        raise BridgeError("artifact_not_found", "gone", 404)
+
+    files = Files(s, SimpleNamespace(get_artifact_download=missing))
+    with pytest.raises(BridgeError):
+        await files.accept(
+            "fixture", "too-large", "text/plain", parts(bytes(MAX_ARTIFACT_BYTES + 1))
+        )
+    with pytest.raises(ValidationError):
+        MessageContent(text="x", artifact_ids=["art_" + f"{i:032x}" for i in range(5)])
+
+    def full(_):
+        raise OSError(errno.ENOSPC, "fixture full")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError):
+        await files.accept("fixture", "full", "text/plain", parts(b"x"))
+    assert not list(files.directory.iterdir())
+    with s.db:
+        s.db.execute("INSERT INTO files(id,remote,status) VALUES ('lost','r','pending')")
+    with pytest.raises(BridgeError):
+        await files.archive()
+    assert s.db.execute("SELECT status FROM files").fetchone()[0] == "missing"
+    assert s.batch()[0]["kind"] == "attachment_unavailable"
+    await files.http.aclose()
+    s.db.close()

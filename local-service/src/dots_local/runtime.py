@@ -3,6 +3,7 @@ import time
 
 from dots_bridge import BridgeError
 
+from .files import Files
 from .store import Submission
 
 
@@ -19,6 +20,7 @@ class Runtime:
         self.subscription = None
         self.health = {}
         self.tasks = []
+        self.files = Files(store, client)
 
     async def receive(self, r):
         self.s.receive(r)
@@ -87,19 +89,21 @@ class Runtime:
                 if not target:
                     with self.s.db:
                         self.s.db.execute(
-                            "UPDATE messages SET due=?,problem='subscription_unavailable' WHERE id=?",
+                            "UPDATE messages SET due=?,problem='subscription_unavailable' "
+                            "WHERE id=?",
                             (time.time() + 5, ident),
                         )
                     return 0.1
                 p = Submission.model_validate_json(r["payload"])
-                attachments = await self.upload_ids(p.artifact_ids)
+                attachments = await self.files.upload_ids(p.artifact_ids)
                 if r["attempted"] and time.time() - r["attempted"] > 3600:
                     raise BridgeError(
                         "needs_review", "Uncertain submission outside retry window", 409
                     )
                 with self.s.db:
                     self.s.db.execute(
-                        "UPDATE messages SET attempted=coalesce(attempted,?),subscription=? WHERE id=?",
+                        "UPDATE messages SET "
+                        "attempted=coalesce(attempted,?),subscription=? WHERE id=?",
                         (time.time(), target, ident),
                     )
                 status = await self.client.send_message(
@@ -123,7 +127,8 @@ class Runtime:
             with self.s.db:
                 if terminal:
                     self.s.db.execute(
-                        "UPDATE messages SET reply='failed',problem=? WHERE id=? AND reply='pending'",
+                        "UPDATE messages SET reply='failed',problem=? WHERE id=? AND "
+                        "reply='pending'",
                         (code, ident),
                     )
                     self.s.event("status-" + ident, "failed", message_id=ident, problem=code)
@@ -136,11 +141,6 @@ class Runtime:
             return 0.5
         self.health["send"] = "ok"
         return 0.05
-
-    async def upload_ids(self, ids):
-        if ids:
-            raise BridgeError("attachment_unavailable", "Attachments unavailable", 409)
-        return []
 
     async def run(self, name, operation):
         delay = 1
@@ -160,11 +160,16 @@ class Runtime:
         self.client.on_received(self.receive)
         self.tasks = [
             asyncio.create_task(self.run(name, op))
-            for name, op in (("upstream", self.monitor), ("send", self.send))
+            for name, op in (
+                ("upstream", self.monitor),
+                ("send", self.send),
+                ("archive", self.files.archive),
+            )
         ]
 
     async def stop(self):
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.files.http.aclose()
         await self.client.aclose()

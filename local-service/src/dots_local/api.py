@@ -8,7 +8,7 @@ from dots_bridge import BridgeError
 from dots_bridge.models import ReceivedAcknowledgement
 from pydantic import ValidationError
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from .config import settings, upstream
@@ -99,6 +99,27 @@ def create_app(directory, client=None):
         with s.host(token(request)):
             return JSONResponse({"cursor": s.acknowledge(p.sequence)})
 
+    async def attachments(request):
+        s = request.app.state.store
+        files = request.app.state.runtime.files
+        t = token(request)
+        with s.host(t):
+            if request.method != "POST":
+                row = files.lookup(request.path_params["id"])
+                return FileResponse(
+                    files.directory / row["id"],
+                    filename=row["name"],
+                    media_type="application/octet-stream",
+                    headers={"X-Content-SHA256": row["sha"], "Cache-Control": "no-store"},
+                )
+        ident = await files.accept(
+            t,
+            request.query_params.get("filename", ""),
+            request.headers.get("content-type", "application/octet-stream"),
+            request.stream(),
+        )
+        return JSONResponse({"id": ident}, status_code=201)
+
     async def error(request, exc):
         if isinstance(exc, BridgeError):
             return JSONResponse({"error": exc.code}, status_code=exc.status_code)
@@ -110,6 +131,8 @@ def create_app(directory, client=None):
         lifespan=life,
         routes=[
             Route("/health", health),
+            Route("/v1/attachments", attachments, methods=["POST"]),
+            Route("/v1/attachments/{id}", attachments),
             Route("/v1/status", diagnostics),
             Route("/v1/messages", messages, methods=["POST"]),
             Route("/v1/messages/{id}", messages),
