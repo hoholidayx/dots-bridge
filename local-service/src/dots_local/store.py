@@ -56,7 +56,10 @@ class Store:
                 "INSERT OR IGNORE INTO state VALUES ('instance',?)", ("local-" + uuid4().hex,)
             )
             if self.value("host") is None:
-                self.set("host", fingerprint((directory / "host.token").read_text().strip()))
+                token = (directory / "host.token").read_text().strip()
+                if not token:
+                    raise ValueError("Empty initial host credential")
+                self.set("host", fingerprint(token))
         self.instance = self.value("instance")
 
     def value(self, k, default=None):
@@ -70,7 +73,7 @@ class Store:
     def host(self, token):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if not secrets.compare_digest(fingerprint(token), self.value("host")):
+            if not token or not secrets.compare_digest(fingerprint(token), self.value("host")):
                 raise BridgeError("unauthorized", "Inactive host credential", 401)
             yield
 
@@ -78,7 +81,8 @@ class Store:
         token = secrets.token_urlsafe(48)
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            with output.open("x") as f:
+            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
                 f.write(token + "\n")
                 f.flush()
                 os.fsync(f.fileno())
@@ -211,8 +215,8 @@ class Store:
         if r["reply"] in ("cancelled", "replied"):
             return
         reply = status["reply_status"]
-        # Final replies and cancellations enter the host inbox through the durable receiver.
-        if reply in ("replied", "cancelled"):
+        # Subscription expiry/revocation has no receipt. Supersession has a durable one.
+        if reply == "replied" or (reply == "cancelled" and status.get("superseded_by")):
             reply = "pending"
         delivery = status["delivery_status"]
         if delivery in ("failed", "cancelled") and status["reply_status"] == "pending":
@@ -221,7 +225,16 @@ class Store:
             "UPDATE messages SET request=?,delivery=?,reply=?,problem=?,due=? WHERE id=?",
             (status["request_id"], delivery, reply, status.get("error"), time.time() + 10, local),
         )
-        if reply in ("failed", "expired"):
+        if reply == "cancelled":
+            self.event(
+                "status-" + local,
+                "cancel",
+                message_id=local,
+                request_id=status["request_id"],
+                superseded_by=None,
+                reason=status.get("error"),
+            )
+        elif reply in ("failed", "expired"):
             self.event("status-" + local, reply, message_id=local, request_id=status["request_id"])
 
     def counts(self):

@@ -93,11 +93,14 @@ class Runtime:
                         )
                     return 0.1
                 p = Submission.model_validate_json(r["payload"])
-                attachments = await self.files.upload_ids(p.artifact_ids)
                 if r["attempted"] and time.time() - r["attempted"] > 3600:
                     raise BridgeError(
                         "needs_review", "Uncertain submission outside retry window", 409
                     )
+                attachments = await self.files.upload_ids(
+                    p.artifact_ids,
+                    replacement_for=ident if r["delivery"] == "local_reupload" else None,
+                )
                 with self.s.db:
                     self.s.db.execute(
                         "UPDATE messages SET "
@@ -120,9 +123,17 @@ class Runtime:
                 isinstance(exc, BridgeError)
                 and exc.status_code < 500
                 and exc.status_code not in (401, 403, 408, 425, 429)
-                and code not in ("no_subscription", "artifact_not_uploaded")
+                and code != "no_subscription"
             )
             with self.s.db:
+                if code == "artifact_not_uploaded" and r["delivery"] == "local_queued":
+                    # The Bridge checks message idempotency before testing the referenced objects.
+                    self.s.db.execute(
+                        "UPDATE messages SET delivery='local_reupload',attempted=NULL,due=0 "
+                        "WHERE id=? AND request IS NULL AND reply='pending'",
+                        (ident,),
+                    )
+                    return 0.05
                 if code == "no_subscription":
                     self.subscription = None
                     self.s.db.execute(

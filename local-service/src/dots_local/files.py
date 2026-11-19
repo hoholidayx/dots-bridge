@@ -99,11 +99,11 @@ class Files:
             )
         return row
 
-    async def upload_ids(self, ids):
+    async def upload_ids(self, ids, *, replacement_for=None):
         result = []
         for ident in ids:
             row = self.lookup(ident)
-            if row["remote"]:
+            if row["remote"] and replacement_for is None:
                 result.append(row["remote"])
                 continue
             grant = await self.client.request_artifact_upload(
@@ -111,7 +111,7 @@ class Files:
                 content_type=row["mime"],
                 size_bytes=row["size"],
                 content_md5=row["md5"],
-                idempotency_key=self.s.instance + "-" + ident,
+                idempotency_key=(replacement_for or self.s.instance) + "-" + ident,
             )
             if grant["status"] == "pending":
                 data = (self.directory / ident).read_bytes()
@@ -122,10 +122,11 @@ class Files:
                 )
                 if res.status_code != 412:
                     res.raise_for_status()
-            with self.s.db:
-                self.s.db.execute(
-                    "UPDATE files SET remote=? WHERE id=?", (grant["artifact_id"], ident)
-                )
+            if replacement_for is None:
+                with self.s.db:
+                    self.s.db.execute(
+                        "UPDATE files SET remote=? WHERE id=?", (grant["artifact_id"], ident)
+                    )
             result.append(grant["artifact_id"])
         return result
 

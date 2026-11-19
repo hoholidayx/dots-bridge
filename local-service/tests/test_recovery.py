@@ -173,3 +173,28 @@ def test_manager_refuses_foreign_listener_and_pid(tmp_path):
             )
         )
         assert "ownership mismatch" in run("stop").stderr
+
+
+@pytest.mark.parametrize("delivery", ["cancelled", "accepted"])
+def test_subscription_cancellation_without_a_receipt(tmp_path, delivery):
+    (tmp_path / "host.token").write_text("fixture")
+    store = Store(tmp_path)
+    with store.db:
+        store.set("ready", 1)
+        ident = store.submit(Submission(text="request", idempotency_key="cancel"))
+        status = dict(request_id="req-1", reply_status="cancelled", delivery_status=delivery)
+        store.update_status(ident, {**status, "superseded_by": "req-2"})
+        assert store.message(ident)["reply"] == "pending"
+        assert not store.batch()
+        store.update_status(ident, status)
+        store.update_status(ident, status)
+        assert store.message(ident)["reply"] == "cancelled"
+        (event,) = store.batch()
+        assert (event["kind"], event["request_id"]) == ("cancel", "req-1")
+    store.db.close()
+
+
+def test_empty_initial_host_credential(tmp_path):
+    (tmp_path / "host.token").write_text("\n")
+    with pytest.raises(ValueError, match="Empty initial host credential"):
+        Store(tmp_path)

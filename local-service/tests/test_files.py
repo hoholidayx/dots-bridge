@@ -162,3 +162,66 @@ async def test_restore_pending_archive_without_a_host(tmp_path):
     assert saved.batch()[0]["attachments"][0]["status"] == "ready"
     await files.http.aclose()
     saved.db.close()
+
+
+async def test_send_recovers_deleted_remote_file_and_lost_response(tmp_path):
+    from dots_local.runtime import Runtime
+    from dots_local.store import Submission
+
+    (tmp_path / "host.token").write_text("fixture")
+    store = Store(tmp_path)
+    old, new = ("art_" + c * 32 for c in ("1", "2"))
+    grants = []
+    requests = []
+
+    async def grant(**params):
+        grants.append(params["idempotency_key"])
+        return dict(
+            status="pending",
+            artifact_id=new,
+            upload_url="https://demo.r2.cloudflarestorage.com/new",
+            required_headers={},
+        )
+
+    async def send(text, **params):
+        requests.append(params)
+        if params["artifact_ids"] == [old]:
+            raise BridgeError("artifact_not_uploaded", "gone", 409)
+        if len(requests) == 2:
+            raise httpx.ReadTimeout("fixture")
+        assert params["artifact_ids"] == [new]
+        return dict(request_id="req-1", delivery_status="accepted", reply_status="pending")
+
+    async def close():
+        pass
+
+    runtime = Runtime(
+        store,
+        SimpleNamespace(request_artifact_upload=grant, send_message=send, aclose=close),
+        {"channel": "default"},
+    )
+    runtime.subscription = "sub"
+    await runtime.files.http.aclose()
+
+    def put(request):
+        assert request.content == b"archive"
+        return httpx.Response(200)
+
+    runtime.files.http = httpx.AsyncClient(transport=httpx.MockTransport(put))
+    file_id = await runtime.files.accept("fixture", "file", "text/plain", parts(b"archive"))
+    with store.db:
+        store.db.execute("UPDATE files SET remote=? WHERE id=?", (old, file_id))
+        store.set("ready", 1)
+        local = store.submit(Submission(artifact_ids=[file_id], idempotency_key="file"))
+    await runtime.send()
+    assert store.message(local)["delivery"] == "local_reupload"
+    await runtime.send()
+    with store.db:
+        store.db.execute("UPDATE messages SET due=0")
+    await runtime.send()
+    assert store.message(local)["request_id"] == "req-1"
+    assert requests[1] == requests[2]
+    assert grants == [local + "-" + file_id] * 2
+    assert runtime.files.lookup(file_id)["remote"] == old
+    await runtime.stop()
+    store.db.close()
