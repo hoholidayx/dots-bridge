@@ -126,7 +126,20 @@ ChatGPT 使用公网 `/mcp` 和 OAuth 路径。
 3. 在应用主机运行本机转发，监听 `127.0.0.1:18765` 并通过 TLS 连接 `<NAS_LAN_IP>:18766`。从可信管理通道复制 NAS 的证书或签发 CA 证书，转发器必须验证证书和 NAS 地址。NAS 保管 TLS 私钥，应用主机只需信任证书。轮换证书时同步更新转发器的信任配置。
 4. 验证本机 `/health` 和带应用令牌的 `/api/subscriptions`、收件游标。NAS 的 `/api/subscriptions` 在未带令牌时应返回 `401`，`/mcp` 应返回 `404`。VPS 公网地址上的 `18766` 应不可达。
 
-Aion 工作区若已安装本机中转脚本，可用 `./manage-services.py {start|stop|restart|status} dots-bridge` 管理。`all` 在 Web 之前启动中转，并在 Web 停止后关闭中转。需要切回已配置的 SSH 转发时，运行 `./local/dots-bridge/manage-tunnel.py restart --transport ssh`。
+从 Novia 工作区根目录运行 `./dots-bridge/scripts/manage-tunnel.py {start|stop|restart|status}`。默认使用 NAS。运行 `./dots-bridge/scripts/manage-tunnel.py restart --transport ssh` 可使用已配置的备用 SSH 转发。Aion 的 `./manage-services.py` 也调用此管理脚本，`all` 会在 Web 前启动、在 Web 后停止共用的中转。
+
+中转脚本使用 Python 3.11+ 和系统的 `ps`、`lsof`。本机配置目录默认为工作区内的 `local/dots-bridge/`，其他布局可通过 `DOTS_RELAY_DIR` 指定。把 NAS 的受信证书保存为该目录中的 `dots-nas.crt`，并在 `tunnel.json` 填写部署值。
+
+```json
+{
+  "nas_host": "<NAS_LAN_IP>",
+  "nas_port": 18766,
+  "ssh_target": "<SSH_USER>@<VPS_HOST>",
+  "ssh_port": 22
+}
+```
+
+该目录同时保存 `dots-tunnel.json` 进程记录与 `dots-tunnel.log`。Aion 的应用令牌和客户端配置仍由 Aion 数据目录管理。
 
 ### SSH 备用路径
 
