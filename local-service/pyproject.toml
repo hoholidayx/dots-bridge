@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dots-local-service"
+version = "0.1.0"
+description = "Durable single-owner local host for Dots Bridge"
+requires-python = ">=3.11"
+dependencies = ["dots-bridge==0.7.0", "httpx>=0.28,<1", "uvicorn>=0.35,<1", "starlette>=1.0.1,<2", "pydantic>=2.12,<3"]
+
+[project.scripts]
+dots-local = "dots_local.cli:main"
+
+[tool.uv.sources]
+dots-bridge = { path = ".." }
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff", "build"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dots_local"]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
