@@ -147,7 +147,8 @@ class Store:
                 item["attachments"] = [
                     dict(
                         self.db.execute(
-                            "SELECT id,name,status,size,sha AS sha256 FROM files WHERE id=?",
+                            "SELECT id,name,status,mime AS content_type,size,sha AS sha256 "
+                            "FROM files WHERE id=?",
                             (ident,),
                         ).fetchone()
                     )

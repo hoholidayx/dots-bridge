@@ -58,6 +58,8 @@ uv sync --locked
 
 服务将附件任务和原始收件一起提交到 SQLite，再确认上游。附件下载独立进行，完成时出现 `attachment_ready`；临时错误会重试，已确认丢失的源对象产生 `attachment_unavailable`。本地会保留 ACK 过的记录和归档原件。按磁盘余量安排备份；当前版本不会自动删除历史或已上传的临时业务文件。
 
+`attachment_ready` 的 `artifact_id` 和消息 `attachments[].id` 均为本地附件 ID。就绪事件和已就绪的附件条目会提供 `content_type`、`size` 和 `sha256`。类型取自发送方，长度和摘要在写入归档时计算。宿主可据此选择预览，缺少这些字段的旧回执仍可按 ID 下载。远端 Dot 需要查看原件时，使用远端附件 ID 调用 `get_artifact_download`。[Dot 取件工具](../src/dots_bridge/mcp.py)
+
 ## SSH 应急与回滚
 
 日常使用 `nas_https`，新进程直连 NAS。应急时从本目录执行以下步骤。

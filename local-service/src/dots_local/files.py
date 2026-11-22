@@ -150,6 +150,7 @@ class Files:
                     "attachment_ready",
                     artifact_id=row["id"],
                     filename=grant["filename"],
+                    content_type=grant["content_type"],
                     size=size,
                     sha256=sha,
                 )

@@ -158,8 +158,14 @@ async def test_restore_pending_archive_without_a_host(tmp_path):
     await files.archive()
     assert not (dest / "files/.part-interrupted").exists()
     assert (dest / "files" / original_id).read_bytes() == b"ok"
-    assert [item["kind"] for item in saved.batch()] == ["push", "attachment_ready"]
-    assert saved.batch()[0]["attachments"][0]["status"] == "ready"
+    message, ready = saved.batch()
+    assert (message["kind"], ready["kind"]) == ("push", "attachment_ready")
+    proof = {"content_type": "text/plain", "size": 2, "sha256": hashlib.sha256(b"ok").hexdigest()}
+    assert message["attachments"] == [
+        {"id": original_id, "name": "复原", "status": "ready", **proof}
+    ]
+    assert ready["artifact_id"] == original_id
+    assert {key: ready[key] for key in proof} == proof
     await files.http.aclose()
     saved.db.close()
 
