@@ -1,53 +1,49 @@
 # Dots Bridge 部署与运维
 
-本页记录 Novia 的部署拓扑、Ubuntu VPS 安装和分层验收。示例中的主机、证书路径和回调 URL 使用实际部署值。Mac 的安装、宿主 API 和收件箱恢复见[本地服务文档](local-service/README.md)。
+本页记录 Novia 的阿里云 VPS 部署拓扑、Pi 接入、分层验收和恢复步骤。示例中的主机、证书路径和回调 URL 使用实际部署值。
 
 ## 网络和目录
 
 ```mermaid
 flowchart TB
-    subgraph Mac["Mac"]
-        Host["Novia 宿主"]
-        Local["Dots 本地服务<br/>127.0.0.1:18767"]
-        Inbox[("本地 SQLite 与附件归档")]
-        Host -->|"/v1 · host token"| Local
-        Local <--> Inbox
-    end
-
-    NAS["NAS Nginx<br/>LAN :18766"]
+    Host["Novia / Pi<br/>MCP 客户端"]
+    NAS["NAS Nginx<br/>HTTPS :18766"]
     Cloudflare["Cloudflare WAF / Tunnel"]
     Dot["OpenAI Dot"]
     Callback["OpenAI Webhook 入口<br/>触发 Dot"]
 
-    subgraph VPS["Ubuntu VPS"]
+    subgraph VPS["阿里云 Ubuntu VPS"]
         Tailscale["Tailscale Serve<br/>tailnet :18766"]
         Mihomo["Mihomo<br/>127.0.0.1:17892"]
 
         subgraph Bridge["dots-bridge · 127.0.0.1:8765"]
             API["Starlette · /api/*"]
+            HostMCP["FastMCP · /host/mcp"]
             MCP["FastMCP · /mcp"]
-            Core["DotsBridge<br/>订阅与请求生命周期"]
+            Core["DotsBridge<br/>投递、收件、历史查询"]
             DB[("Bridge SQLite<br/>队列、回执、游标、OAuth")]
             Worker["Webhook 投递 worker"]
 
             API --> Core
+            HostMCP --> Core
             MCP --> Core
             Core <--> DB
             Worker <-->|"投递队列"| DB
         end
 
         Tailscale --> API
+        Tailscale --> HostMCP
         Worker -->|"SOCKS5"| Mihomo
     end
 
-    Local -->|"HTTPS · API key"| NAS
+    Host -->|"Streamable HTTP · 专用 token"| NAS
     NAS -->|"tailnet"| Tailscale
     Dot -->|"公网 HTTPS"| Cloudflare
     Cloudflare -->|"/mcp 和 OAuth"| MCP
     Mihomo -->|"app.message.created"| Callback
 ```
 
-- **私有入口**通过 NAS 和 Tailscale 转发 `/health` 与 `/api/*`。本地服务先落盘再确认 Bridge 回执，宿主单独确认本地事件。端口 `18765` 供旧版应用和应急转发使用。[SSH 应急](local-service/README.md#ssh-应急与回滚)
+- **宿主入口**经 NAS HTTPS 和 Tailscale 访问 VPS 的 `/host/mcp`。VPS 持久化发件、回执与消费游标。Novia 上线后补读并确认回执。原生 HTTP 客户端可通过同一私网使用 `/api/*`。[宿主 MCP 接口](docs/reference.md#host-mcp)
 - **公网入口**通过 Cloudflare 放行 `/health`、MCP 和 OAuth 路径。Bridge 向 OpenAI 回调地址投递签名 Webhook，Dot 再调用 MCP 工具写入进度、回复、推送或取消。
 - **附件**通过 Bridge 申请短期 URL，Mac 和 Dot 直接与 R2 传输字节。[附件链路](#启用-r2-附件)
 
@@ -91,12 +87,12 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ```mermaid
 flowchart LR
-    Local["Dots 本地服务"]
+    Local["Novia / Pi"]
     Dot["OpenAI Dot"]
     Grant["Bridge 附件服务"]
     R2[("Cloudflare R2<br/>私有桶")]
 
-    Local <-->|"/api/artifacts/*"| Grant
+    Local <-->|"宿主 MCP 附件工具"| Grant
     Dot <-->|"MCP 附件工具"| Grant
     Grant -->|"经 Mihomo 查询对象"| R2
     Local -.->|"预签名 PUT / GET"| R2
@@ -138,20 +134,25 @@ ChatGPT 使用公网 `/mcp` 和 OAuth 路径。
 
 ## 应用私有入口
 
-Novia 宿主使用 Mac 上的 `http://127.0.0.1:18767/v1/` 和宿主 token。本地服务使用 `nas_https` 模式验证 NAS 证书，携带 Bridge 应用 API 密钥访问 `/api/*`。[宿主 API 与管理命令](local-service/README.md)
+Novia 使用 `https://<NAS_LAN_IP>:18766/host/mcp`。在 VPS 的私有 `bridge.toml` 顶层设置专用 token 的小写 SHA-256 摘要 `host_mcp_token_sha256`，将其放在 `[r2]` 等表之前。客户端使用原始 token。轮换时给客户端发放新 token，更新摘要并重启 Bridge。[宿主 MCP 接口](docs/reference.md#host-mcp)
+
+在受保护的目录生成宿主 token 和摘要。已有 token 文件时生成命令会退出。
+
+```sh
+python3 -c 'import os,secrets; f=os.fdopen(os.open("host.token",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w"); f.write(secrets.token_urlsafe(48)+"\n"); f.close()'
+python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path("host.token").read_bytes().strip()).hexdigest())'
+```
 
 ### 经 NAS 和 Tailscale
 
-应用主机在局域网内连接 NAS。NAS 和 VPS 加入同一个 Tailscale 网络，应用主机只需能访问 NAS。
+1. 在 VPS 用 Tailscale Serve 将业务端口 `18766` 转到 Bridge 的 `127.0.0.1:8765`。在 tailnet 的访问策略里授权 NAS 访问该端口。
 
-1. 在 VPS 使用 Tailscale Serve 将业务端口 `18766` 转发到 Bridge 的回环端口。VPS 防火墙无需开放该公网端口。按 tailnet 的访问策略授权 NAS 访问该业务端口，Bridge 仍会校验应用 API 密钥。
-
-   ```bash
+   ```sh
    tailscale serve --bg --tcp=18766 tcp://127.0.0.1:8765
    tailscale serve status
    ```
 
-2. 在 NAS 的 Nginx 增加专用 HTTPS 监听，使用 SAN 包含 `<NAS_LAN_IP>` 的证书，仅允许应用主机访问健康检查和应用 API。将下面的占位符替换为部署值，运行 `nginx -t` 后再重载。
+2. 在 NAS 的专用 Nginx HTTPS 监听里增加精确路径 `/host/mcp`。保留 `/health` 和 `/api/*` 路由。换成部署的地址和证书，运行 `nginx -t` 后平滑重载。
 
    ```nginx
    server {
@@ -172,6 +173,9 @@ Novia 宿主使用 Mac 上的 `http://127.0.0.1:18767/v1/` 和宿主 token。本
        location = /health {
            proxy_pass http://<VPS_TAILSCALE_IP>:18766;
        }
+       location = /host/mcp {
+           proxy_pass http://<VPS_TAILSCALE_IP>:18766;
+       }
        location /api/ {
            proxy_pass http://<VPS_TAILSCALE_IP>:18766;
        }
@@ -181,38 +185,30 @@ Novia 宿主使用 Mac 上的 `http://127.0.0.1:18767/v1/` 和宿主 token。本
    }
    ```
 
-3. 从可信管理通道取得 NAS 证书或签发 CA 证书，按本地服务文档初始化或更新 `nas.crt`。证书应匹配 `config.json` 中的 NAS 地址，TLS 私钥保留在 NAS。[Mac 配置](local-service/README.md#安装与启动)
-4. 从 Mac 验证本地 `/health` 和宿主状态中的 `upstream`、`subscription`。在 NAS HTTPS 入口访问 `/api/subscriptions` 时，不带应用令牌应返回 `401`。NAS 的 `/mcp` 应返回 `404`。VPS 公网地址上的 `18766` 应不可达。
+3. 从可信管理通道取得 NAS 证书或签发 CA 证书。证书 SAN 应匹配客户端 URL 的 NAS 地址，TLS 私钥保留在 NAS。轮换时同步更新客户端的信任文件。
+4. 在 NAS HTTPS 入口验证无凭据的 `POST /host/mcp` 和 `GET /api/subscriptions` 返回 `401`，`/mcp` 返回 `404`。核对公网入口拦截 `/host/mcp`。
 
-### 旧应用回环转发
+### Pi 接入
 
-旧版 Aion 的 Base URL 为 `http://127.0.0.1:18765`，默认经本机中转连接 NAS。切换中转传输时沿用 Base URL 和 Aion 数据目录，保留原有收件游标和请求关联。
-
-从 Novia 根目录运行 `./scripts/dots_manage relay status` 查看状态，使用 `relay start`、`relay stop` 或 `relay restart` 管理。包装脚本默认选用 `services/runtime/dots-bridge/`。独立检出可在项目根目录运行 `./scripts/manage-tunnel.py`，通过 `DOTS_RELAY_DIR` 指向私有配置目录。
-
-中转脚本使用 Python 3.11+ 和系统的 `ps`、`lsof`。在私有配置目录放置 NAS 的受信证书 `dots-nas.crt`，并在 `tunnel.json` 填写部署值。
+在 Novia 专用工作目录放置 `.pi/mcp.json`，使用 Pi 原生的远程 MCP 客户端。Pi 加载该文件需要信任此工作目录。将 `host.token` 与 `nas.crt` 保存在受保护的目录，并替换示例中的主机和绝对路径。
 
 ```json
 {
-  "nas_host": "<NAS_LAN_IP>",
-  "nas_port": 18766,
-  "ssh_target": "<SSH_USER>@<VPS_HOST>",
-  "ssh_port": 22
+  "mcpServers": {
+    "dots-bridge": {
+      "url": "https://<NAS_LAN_IP>:18766/host/mcp",
+      "headers": {
+        "Authorization": "!printf 'Bearer '; /bin/cat /private/dots-host-mcp/host.token"
+      },
+      "description": "Send to the owner’s Dot and read the inbox with consumer_id novia-mcp and channel default."
+    }
+  }
 }
 ```
 
-该目录同时保存 `dots-tunnel.json` 进程记录与 `dots-tunnel.log`。Aion 的应用令牌和客户端配置仍由 Aion 数据目录管理。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建 Novia 会话后用 `/mcp` 核对远端和八个工具。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
 
-### SSH 备用路径
-
-在应用主机设置 `SSH_PORT`、`SSH_USER` 和 `VPS_HOST`，确保本机转发端口可用，再建立 SSH 本地端口转发。
-
-```bash
-ssh -NT -p "$SSH_PORT" \
-  -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:18765:127.0.0.1:8765 \
-  "$SSH_USER@$VPS_HOST"
-```
+Novia 使用 `novia-mcp` 和 `default` 补读并确认收件。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
 ## VPS 独立回调代理
 
@@ -239,21 +235,26 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 部署或重启后的检查按层进行。
 
 1. 在 VPS 核对各服务的 `status`，执行 `tailscale serve status` 和 `curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8765/health`。检查 Cloudflare Tunnel 连接数和 Mihomo 的 SOCKS5 监听，经 SOCKS5 探测 OpenAI 回调主机的 HTTPS 连接和证书校验。
-2. 从 Mac 核对本地 `/health`、NAS HTTPS 和宿主业务状态。公网 OAuth 发现端点应返回 `200`。公网 `/api/subscriptions` 和包含编码斜杠的 `/api%2Fsubscriptions` 都应返回 Cloudflare `403`。[Mac 检查命令](local-service/README.md#在-novia-中运行)
+2. 从 Mac 验证 NAS HTTPS 的 `/health` 与宿主 MCP 工具发现。公网 OAuth 发现端点应返回 `200`。公网 `/host/mcp`、`/api/subscriptions` 和含编码斜杠的 `/api%2Fsubscriptions` 都应由 Cloudflare 返回 `403`。[Pi 检查命令](#pi-接入)
 3. 在 VPS 使用 `/root/workspace/dots-bridge/runtime/venv/bin/dots-bridge subscriptions --config /root/workspace/dots-bridge/runtime/bridge.toml` 核对目标 channel 的有效订阅。需要建立订阅时，由目标 Dot 订阅 `app.message.created`。[订阅说明](README.md#4-ask-dots-to-subscribe)
-4. 端到端联验时提交唯一测试标记，记录 `request_id` 并等待 `reply_status=replied`。在 Dot 授权范围内单独测试 `send_to_app(kind="push")`，在收件箱确认 `kind="push"`。启用附件时核对归档就绪事件和下载文件的 SHA-256。
+4. 用宿主 MCP 提交有幂等键的测试请求，记录 `request_id` 并断开客户端。重连后核对进度、最终回复及历史页，再确认测试消费游标。启用附件时校验 R2 上传与下载文件的 SHA-256。
 
 | 现象 | 排查 |
 | --- | --- |
-| Mac `/health` 正常，上游报错 | 经 NAS 确认证书与地址匹配、Nginx 监听 `18766`，再核对 VPS 的 Tailscale Serve 和 Bridge `/health`。 |
+| Pi 无法连接 | 确认证书与 NAS 地址匹配、Nginx 转发 `/host/mcp`，再核对 VPS 的 Tailscale Serve 和 Bridge `/health`。 |
+| 宿主 MCP 返回 `401` | 检查客户端使用原始宿主 token，VPS 保存匹配的 SHA-256 摘要。 |
 | 公网 MCP 或 OAuth 发现失败 | 核对 Cloudflare Tunnel 源站和 WAF 放行路径，按 Ray ID 查询 Cloudflare Security Events。 |
 | 订阅请求报 `challenge_failed` | 检查 Mihomo、经代理的 DNS 解析和回调主机的 HTTPS 可达性。 |
-| 提交报 `no_subscription`，或本地状态为 `missing` / `ambiguous` | 核对 Dot 的订阅是否有效以及 channel 是否一致。多条匹配时选择目标 `subscription_id`。 |
+| 提交报 `no_subscription` 或 `subscription_required` | 用 `list_subscriptions` 核对有效订阅和 channel。多条匹配时选择目标 `subscription_id`。 |
 | 投递已 `accepted`，回复仍 `pending` | 按 `request_id` 查 Dot 的执行记录和 `send_to_app(kind="reply")` 调用。调用方超时后可继续查询原请求。 |
-| 附件下载失败 | 签名链接过期时重新获取下载授权。已确认 R2 原件丢失时，核对本地归档和备份。 |
+| 附件下载失败 | 签名链接过期时重新获取下载授权。已确认 R2 原件丢失时，核对对象备份。 |
 
 ## 备份与恢复
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
-- Mac 停止本地服务后备份整个私有数据目录。恢复时沿用本地数据库里的消费身份和宿主 ACK，同一消费身份只运行一个实例。[Mac 恢复步骤](local-service/README.md#备份与恢复)
-- R2 对象独立于两份 SQLite 数据库。需要恢复附件原件时，从 R2 对象备份或 Mac 已归档副本取回。NAS 侧同步保留 Nginx 配置和受保护的 TLS 材料。
+- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。保留当前 SQLite，确保切换后的回执可继续读取。数据库需要还原时，先另外备份故障现场数据库。
+- R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端备份宿主 token 和信任证书。
+
+### 旧 Mac 数据恢复
+
+迁移前在停止旧进程的情况下备份整个本地私有数据目录。先确认本地待发与未读均已处理，再用最后已处理回执的 VPS 序号初始化新消费游标。旧版 Mac 收件箱和回环转发工具可从独立检出的 `19cf786` 恢复，使用备份中的数据库、附件及配置。[旧版本的恢复与管理步骤](https://github.com/hoholidayx/dots-bridge/blob/19cf786fb0a3391a232971ae7d3bb1fc3a5eabd9/local-service/README.md#备份与恢复)

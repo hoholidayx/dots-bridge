@@ -202,11 +202,30 @@ Within one connector process, concurrent subscriptions for the same consumer are
 This push-only consumer skips and acknowledges request-bound `progress`, `reply`, and `cancel` messages.
 It does not affect other consumers' processing positions.
 
+## Host MCP
+
+Connect to `/host/mcp` using MCP Streamable HTTP. Send the dedicated raw token as `Authorization: Bearer <host-token>`. Set its lowercase SHA-256 digest in `host_mcp_token_sha256` to enable this path. The Dot subscribes and writes replies through its OAuth-authenticated `/mcp` endpoint. [Novia private deployment](../DEPLOYMENT.md#应用私有入口)
+
+| Tool | Arguments and result |
+| --- | --- |
+| `send_message` | `message` accepts the same fields as `POST /api/messages` and requires a nonblank `idempotency_key`. Returns the persisted request with its `request_id`. Reuse the key and the original payload when retrying. |
+| `get_message` | `request_id` returns the request, delivery status and any final reply. |
+| `list_subscriptions` | Returns active subscriptions with their channels and IDs. |
+| `list_inbox` | `consumer_id`, optional `channel` and `limit` (1–100, default 20). Returns the saved `cursor` and unread `messages` in increasing sequence order. |
+| `acknowledge_received` | `consumer_id`, `sequence` and the same `channel` advance the saved cursor through the last processed receipt. Returns the resulting `cursor`. |
+| `list_history` | Optional `query` contains `channel`, `request_id`, `since` (inclusive), `until` (exclusive), `before` and `limit` (1–100, default 20). Use ISO 8601 timestamps with a timezone. Returns `entries` and `next_cursor`. |
+| `request_artifact_upload` | `artifact` contains the filename, byte length, Base64 MD5 digest, idempotency key and optional content type. Use the grant to upload directly to R2. |
+| `get_artifact_download` | `artifact_id` returns a short-lived direct download URL and file metadata. |
+
+Read and process the inbox in order, then ACK the last successfully processed receipt. Repeating a read before ACK returns the same unprocessed receipt IDs. Assign one stable consumer ID per logical consumer and use the same channel filter on each call. A new consumer starts at 0. Deduplicate external effects by receipt ID. On reconnect the VPS can supply receipts recorded while the host was offline. Drafts created without network access need client-side storage until submission.
+
+History covers the Bridge's outbound requests and incoming progress, replies, pushes and cancellations. Each entry contains `id`, `kind`, `request_id`, `channel`, `text`, `metadata`, `artifact_ids` and `timestamp`. Receipt entries include `sequence`, and replacement cancellations include `superseded_by`. To get the next page, set `before` to the returned `next_cursor` and reuse the filters. History reads and inbox ACKs use independent cursors. Manual pruning removes eligible requests and retains their receipts. The Dot maintains its own ChatGPT conversation. [Storage behavior](#storage-delivery-and-operations)
+
 <a id="http-api"></a>
 
 ## 🌐 HTTP API
 
-These are the native endpoints on the bridge process. `/api/*` requires `Authorization: Bearer <api_key>` and uses JSON request bodies. The standalone Mac service has a separate `/v1/*` host API and host token. It stores its own inbox and acknowledgements. See the [host API](../local-service/README.md#http-api) and [deployment diagram](../DEPLOYMENT.md#网络和目录).
+These native endpoints require `Authorization: Bearer <api_key>` and use JSON request bodies. The host MCP endpoint has a separate credential. [Host MCP](#host-mcp)
 
 | Method and path | Description |
 | --- | --- |

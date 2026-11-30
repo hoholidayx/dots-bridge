@@ -11,11 +11,12 @@ dots-bridge connects to a dot as one of those apps, so your own application can 
 
 <a id="features"></a>
 
-See the [standalone Mac host API](local-service/README.md) and the [Novia deployment diagram and runbook](DEPLOYMENT.md#网络和目录).
+See the [host MCP tools](docs/reference.md#host-mcp) and the [Novia deployment diagram and runbook](DEPLOYMENT.md#网络和目录).
 
 ## 💎 Features
 
 - **Two-way messaging** — Send requests and receive replies or push messages from dots.
+- **Host MCP** — Use Streamable HTTP to send requests, resume an inbox, and query stored history.
 - **Async callbacks** — Register `@bridge.on_received` handlers and keep sending and receiving independent.
 - **OpenAI-compatible interfaces** — Use Chat Completions REST/SSE and Responses WebSocket clients.
 
@@ -177,21 +178,19 @@ See the [compatibility notes](docs/reference.md#openai-compatible-protocol) for 
 
 ## ⚙️ How It Works
 
-The bridge exposes a native HTTP API to applications and a FastMCP server to dots. The Mac local service and the OpenAI connector run as separate processes and use the native HTTP API.
+The bridge serves the host MCP endpoint, native HTTP API, and Dot MCP endpoint in one process. The optional OpenAI connector uses the native HTTP API.
 
 ```mermaid
 flowchart TB
     App["Application or agent"]
-    Local["Mac local service · :18767<br/>Durable inbox"]
     Connector["OpenAI connector · :8766"]
-    Bridge["dots-bridge · :8765<br/>HTTP, MCP and delivery"]
-    Store[("Bridge SQLite")]
+    Bridge["dots-bridge · :8765<br/>MCP, HTTP and delivery"]
+    Store[("SQLite<br/>Requests, receipts and ACKs")]
     Dot["OpenAI Dot"]
 
-    App -->|"Python client or HTTP"| Bridge
-    App -->|"Host HTTP API"| Local
+    App -->|"/host/mcp"| Bridge
+    App -->|"/api/*"| Bridge
     App -->|"REST / SSE / WebSocket"| Connector
-    Local -->|"Native HTTP API"| Bridge
     Connector -->|"Native HTTP API"| Bridge
     Bridge -->|"Signed webhook"| Dot
     Dot -->|"MCP tools with OAuth"| Bridge
@@ -201,9 +200,9 @@ flowchart TB
 1. Your application submits a request. The bridge saves it in SQLite and returns a `request_id`.
 2. The delivery worker sends `app.message.created` to the subscribed dot. A successful webhook response sets the delivery status to `accepted`.
 3. The dot calls MCP tools to send progress and the final reply. The bridge stores them as ordered receipts alongside proactive pushes and cancellation events.
-4. Native clients poll for receipts. The OpenAI connector translates them to its protocol, and the Mac service stores them in its own inbox before acknowledging them to the bridge.
+4. Receipts stay in SQLite while applications are offline. A host MCP client reads its inbox from the saved position, then acknowledges the last processed receipt. Native clients and the OpenAI connector continue to use the HTTP API.
 
-With R2 configured, applications and dots can exchange attachments using short-lived upload and download URLs. The Mac service archives incoming files locally. See the [attachment protocol](docs/reference.md#attachments-and-final-sends) and the [deployed network paths](DEPLOYMENT.md#网络和目录).
+With R2 configured, applications and dots can exchange attachments using short-lived upload and download URLs. See the [attachment protocol](docs/reference.md#attachments-and-final-sends) and the [deployed network paths](DEPLOYMENT.md#网络和目录).
 
 ### Message types
 
@@ -225,6 +224,10 @@ SSE and WebSocket deliver complete messages sent through the tools, rather than 
 <a id="usage"></a>
 
 ## 📖 Usage
+
+### Host MCP
+
+Configure a dedicated host token digest to enable Streamable HTTP at `/host/mcp`. Use the raw token as a Bearer credential in the client. Novia reaches the VPS through NAS HTTPS and Tailscale. Keep the same `consumer_id` and channel to resume the inbox after reconnecting. [Tool contracts](docs/reference.md#host-mcp) · [Pi setup](DEPLOYMENT.md#pi-接入)
 
 ### Python: send and receive independently
 
@@ -507,6 +510,7 @@ dots-bridge connector openai --config /path/to/bridge.toml
 | `owner_user_id` | `owner` | Owner ID returned by the connection check tool |
 | `owner_key` | Generated | Owner key entered on the OAuth consent page |
 | `api_key` | Generated | Bearer key for applications and the connector |
+| `host_mcp_token_sha256` | Unset | SHA-256 of the dedicated host MCP token. Setting it enables `/host/mcp`. |
 | `storage_key` | Generated | Encrypts stored webhook callback URLs and secrets |
 | `db_path` | `data/bridge.sqlite3` | SQLite file path, relative to the configuration file |
 | `host` | `127.0.0.1` | Bridge bind address |
@@ -571,7 +575,7 @@ Progress updates do not extend the wait. A wait timeout does not cancel an alrea
 
 ## 🛠️ Operations
 
-- **Start and stop** — The quick-start commands run in the foreground. Run the bridge with one worker. For Novia, use the project service managers documented in the [VPS runbook](DEPLOYMENT.md#启停与验收) and the [Mac runbook](local-service/README.md#在-novia-中运行).
+- **Start and stop** — The quick-start commands run in the foreground. Run the bridge with one worker. Novia uses the VPS service manager. [VPS runbook](DEPLOYMENT.md#启停与验收)
 - **Persistence** — SQLite stores requests, receipts, OAuth state, subscriptions, and consumer checkpoints. Pending deliveries resume after a restart.
 - **Backups** — Keep the configuration and SQLite database. Message bodies, replies, and metadata are not encrypted at rest by the bridge.
 - **Tool updates** — After changing MCP tools, restart the bridge and connector, then rescan tools and events in dots.
