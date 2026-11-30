@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import secrets
@@ -27,6 +28,7 @@ class Settings(BaseModel):
     owner_user_id: str = "owner"
     owner_key: str = Field(min_length=32, repr=False)
     api_key: str = Field(min_length=32, repr=False)
+    host_mcp_token_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", repr=False)
     storage_key: str = Field(repr=False)
     db_path: Path = Path("data/bridge.sqlite3")
     host: str = "127.0.0.1"
@@ -100,6 +102,10 @@ class Settings(BaseModel):
     def distinct_keys(self):
         if self.owner_key == self.api_key:
             raise ValueError("Use separate owner_key and api_key values")
+        if self.host_mcp_token_sha256 in {
+            hashlib.sha256(key.encode()).hexdigest() for key in (self.owner_key, self.api_key)
+        }:
+            raise ValueError("Use a separate token for the host MCP endpoint")
         return self
 
     @classmethod
@@ -128,6 +134,7 @@ def write_config(path: str | Path, public_base_url: str) -> Path:
     values = settings.model_dump(mode="json")
     values.pop("webhook_proxy_url")
     values.pop("r2")
+    values.pop("host_mcp_token_sha256")
     values["redirect_uri"] = ""
     content = (
         "# Keep this file private. Restart the server after changing settings.\n"

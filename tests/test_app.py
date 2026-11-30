@@ -22,6 +22,7 @@ BASE = "https://bridge.example"
 CALLBACK = "https://chatgpt.example/callback"
 OWNER_KEY = "test-owner-key-" + "a" * 40
 API_KEY = "test-application-key-" + "b" * 40
+HOST_TOKEN = "test-host-token-" + "d" * 40
 VERIFIER = "test-verifier-" + "c" * 48
 CHALLENGE = (
     base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode().rstrip("=")
@@ -59,12 +60,13 @@ class Webhook:
 
 
 @asynccontextmanager
-async def running_app(tmp_path, *, start_worker=False, artifact_storage=None):
+async def running_app(tmp_path, *, start_worker=False, artifact_storage=None, host_mcp=False):
     settings = Settings(
         public_base_url=BASE,
         redirect_uri=CALLBACK,
         owner_key=OWNER_KEY,
         api_key=API_KEY,
+        host_mcp_token_sha256=hashlib.sha256(HOST_TOKEN.encode()).hexdigest() if host_mcp else None,
         storage_key=Fernet.generate_key().decode(),
         db_path=tmp_path / "data" / "bridge.db",
         worker_interval_seconds=0.01,
@@ -126,7 +128,7 @@ def bearer(token):
     return {"Authorization": "Bearer " + token}
 
 
-async def rpc(client, token, method, params=None):
+async def rpc(client, token, method, params=None, *, path="/mcp"):
     params = {
         **(params or {}),
         "_meta": {
@@ -143,10 +145,112 @@ async def rpc(client, token, method, params=None):
     if "name" in params:
         headers["Mcp-Name"] = params["name"]
     return await client.post(
-        "/mcp",
+        path,
         headers=headers,
         json={"jsonrpc": "2.0", "id": "integration", "method": method, "params": params},
     )
+
+
+async def host_tool(client, name, args=None):
+    result = await rpc(
+        client, HOST_TOKEN, "tools/call", {"name": name, "arguments": args or {}}, path="/host/mcp"
+    )
+    assert result.status_code == 200, result.text
+    return result.json()["result"]
+
+
+async def test_host_mcp_auth_and_legacy_initialization(tmp_path):
+    async with running_app(tmp_path / "disabled") as (client, *_):
+        assert (await rpc(client, HOST_TOKEN, "tools/list", path="/host/mcp")).status_code == 404
+
+    async with running_app(tmp_path / "enabled", host_mcp=True) as (client, *_):
+        token = (await login(client))["access_token"]
+        for rejected in (token, OWNER_KEY, API_KEY, "bogus-token"):
+            assert (await rpc(client, rejected, "tools/list", path="/host/mcp")).status_code == 401
+        assert (await rpc(client, HOST_TOKEN, "tools/list")).status_code == 401
+        http_result = await client.get("/api/subscriptions", headers=bearer(HOST_TOKEN))
+        assert http_result.status_code == 401
+        assert (await client.post("/host/mcp", json={})).status_code == 401
+        headers = {**bearer(HOST_TOKEN), "Accept": "application/json, text/event-stream"}
+        response = await client.post(
+            "/host/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": "init",
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "host-test", "version": "1"},
+                },
+            },
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        assert "events" not in response.json()["result"]["capabilities"]
+        tools = await rpc(client, HOST_TOKEN, "tools/list", path="/host/mcp")
+        assert {tool["name"] for tool in tools.json()["result"]["tools"]} == {
+            "send_message",
+            "get_message",
+            "list_subscriptions",
+            "list_inbox",
+            "acknowledge_received",
+            "list_history",
+            "request_artifact_upload",
+            "get_artifact_download",
+        }
+        assert (await rpc(client, token, "tools/list")).status_code == 200
+
+
+async def test_host_mcp_queue_receipts_and_resume_after_restart(tmp_path):
+    consumer = {"consumer_id": "novia-test", "channel": "chat"}
+    async with running_app(tmp_path, host_mcp=True) as (client, _, bridge, webhook):
+        assert (await host_tool(client, "list_inbox", consumer))["structuredContent"] == {
+            "cursor": 0,
+            "messages": [],
+        }
+        token = (await login(client))["access_token"]
+        await subscribe(client, token)
+        message = {"text": "hello", "channel": "chat", "idempotency_key": "host-send-1"}
+        sent = (await host_tool(client, "send_message", {"message": message}))["structuredContent"]
+        request_id = sent["request_id"]
+        retry = (await host_tool(client, "send_message", {"message": message}))["structuredContent"]
+        assert retry["request_id"] == request_id
+        assert (
+            await host_tool(client, "send_message", {"message": {**message, "text": "changed"}})
+        )["isError"]
+        assert (await host_tool(client, "send_message", {"message": {"text": "no key"}}))["isError"]
+        assert await bridge.process_next()
+        assert not await bridge.process_next()
+        assert len(webhook.events) == 1
+        await bridge.report_progress(request_id, "working", idempotency_key="host-progress")
+        await bridge.send_to_app("done", kind="reply", request_id=request_id)
+        await bridge.send_to_app("notice", kind="push", channel="chat", idempotency_key="host-push")
+
+    app = create_app(bridge.settings, start_worker=False)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as client,
+    ):
+        page = (await host_tool(client, "list_inbox", consumer))["structuredContent"]
+        assert [m["kind"] for m in page["messages"]] == ["progress", "reply", "push"]
+        assert (await host_tool(client, "list_inbox", consumer))["structuredContent"] == page
+        sequence = page["messages"][1]["sequence"]
+        for _ in range(2):
+            ack = await host_tool(
+                client, "acknowledge_received", {**consumer, "sequence": sequence}
+            )
+            assert ack["structuredContent"] == {"cursor": sequence}
+        unread = (await host_tool(client, "list_inbox", consumer))["structuredContent"]
+        assert unread["messages"] == [page["messages"][2]]
+        history = await host_tool(client, "list_history", {"query": {"request_id": request_id}})
+        assert [m["kind"] for m in history["structuredContent"]["entries"]] == [
+            "reply",
+            "progress",
+            "request",
+        ]
+        status = await host_tool(client, "get_message", {"request_id": request_id})
+        assert status["structuredContent"]["reply_status"] == "replied"
 
 
 async def subscribe(client, token):

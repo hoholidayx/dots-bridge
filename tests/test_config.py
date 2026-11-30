@@ -1,3 +1,4 @@
+import hashlib
 import stat
 
 import pytest
@@ -78,3 +79,13 @@ def test_validation_errors_hide_invalid_secret_values():
 def test_separate_owner_and_app_credentials_required():
     with pytest.raises(ValidationError, match="separate"):
         Settings(owner_key="o" * 40, api_key="o" * 40, storage_key=Fernet.generate_key().decode())
+
+
+def test_host_mcp_token_must_differ_from_existing_credentials():
+    with pytest.raises(ValidationError, match="separate token"):
+        Settings(
+            owner_key="o" * 40,
+            api_key="a" * 40,
+            storage_key=Fernet.generate_key().decode(),
+            host_mcp_token_sha256=hashlib.sha256(b"a" * 40).hexdigest(),
+        )

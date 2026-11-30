@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from test_app import API_KEY, BASE, login, rpc, running_app, subscribe
+from test_app import API_KEY, BASE, host_tool, login, rpc, running_app, subscribe
 
 from dots_bridge import AsyncBridgeClient, BridgeClient, BridgeError, DotsBridge
 from dots_bridge.artifacts import (
@@ -81,6 +81,29 @@ async def call_tool(client, token, name, **arguments):
     result = response.json()["result"]
     assert not result.get("isError"), result
     return result["structuredContent"]
+
+
+async def test_host_mcp_sends_r2_attachment_and_reads_its_metadata(tmp_path):
+    objects = LocalObjects()
+    async with running_app(tmp_path, host_mcp=True, artifact_storage=objects) as (client, *_):
+        dot_token = (await login(client))["access_token"]
+        await subscribe(client, dot_token)
+        data = b"host file"
+        artifact = upload_fields("host-upload", "host.txt", data)
+        result = await host_tool(client, "request_artifact_upload", {"artifact": artifact})
+        grant = result["structuredContent"]
+        assert objects.put(grant, data) == 200
+        message = {
+            "channel": "chat",
+            "idempotency_key": "host-attachment",
+            "artifact_ids": [grant["artifact_id"]],
+        }
+        sent = await host_tool(client, "send_message", {"message": message})
+        assert sent["structuredContent"]["artifact_ids"] == [grant["artifact_id"]]
+        result = await host_tool(
+            client, "get_artifact_download", {"artifact_id": grant["artifact_id"]}
+        )
+        assert objects.get(result["structuredContent"]) == data
 
 
 def test_r2_upload_presigns_all_required_headers_including_empty_file(monkeypatch):

@@ -1,6 +1,7 @@
 """Short SQLite transactions; network calls never run inside a transaction."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -13,11 +14,13 @@ from typing import Any, TypeVar
 from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
+from pydantic import FiniteFloat, TypeAdapter
 
 from .errors import BridgeError, artifact_changed, artifact_not_found
-from .models import iso8601
+from .models import HistoryQuery, iso8601
 
 T = TypeVar("T")
+_HISTORY_CURSOR = TypeAdapter(tuple[FiniteFloat, str, str])
 
 RECEIVED_TABLE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS received_messages (
@@ -32,6 +35,7 @@ CREATE TABLE IF NOT EXISTS received_messages (
 RECEIVED_INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS received_messages_channel ON received_messages(channel, sequence);
 CREATE INDEX IF NOT EXISTS received_messages_request ON received_messages(request_id, sequence);
+CREATE INDEX IF NOT EXISTS received_messages_time ON received_messages(received_at, id);
 CREATE UNIQUE INDEX IF NOT EXISTS received_messages_terminal ON received_messages(request_id)
     WHERE kind IN ('reply', 'cancel');
 CREATE UNIQUE INDEX IF NOT EXISTS received_messages_push_key ON received_messages(idempotency_key)
@@ -58,6 +62,7 @@ CREATE TABLE IF NOT EXISTS messages (
     artifact_ids TEXT NOT NULL DEFAULT '[]', reply_artifact_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS messages_pending ON messages(delivery_status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS messages_time ON messages(created_at, request_id);
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, object_key TEXT NOT NULL UNIQUE,
     filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,
@@ -767,6 +772,71 @@ class Store:
 
         return await self.run(query)
 
+    async def list_history(self, query: HistoryQuery) -> dict[str, Any]:
+        """Page through bridge requests and receipts without touching consumer cursors."""
+        filters = {
+            "channel": query.channel,
+            "request_id": query.request_id,
+            "since": query.since.timestamp() if query.since is not None else None,
+            "until": query.until.timestamp() if query.until is not None else None,
+        }
+        clauses = []
+        for name, comparison in (
+            ("channel", "channel = :channel"),
+            ("request_id", "request_id = :request_id"),
+            ("since", "timestamp >= :since"),
+            ("until", "timestamp < :until"),
+        ):
+            if filters[name] is not None:
+                clauses.append(comparison)
+        parameters = {**filters, "page_size": query.limit + 1}
+        if query.before is not None:
+            try:
+                timestamp, kind, ident = _HISTORY_CURSOR.validate_json(
+                    base64.b64decode(query.before, altchars=b"-_", validate=True), strict=True
+                )
+                if kind not in {"request", "reply", "progress", "push", "cancel"} or not ident:
+                    raise ValueError("Invalid history cursor")
+            except ValueError:
+                raise BridgeError(
+                    "invalid_history_cursor", "Invalid history cursor.", 422
+                ) from None
+            clauses.append("(timestamp, kind, id) < (:before_time, :before_kind, :before_id)")
+            parameters.update(before_time=timestamp, before_kind=kind, before_id=ident)
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+
+        def read(db):
+            rows = db.execute(
+                f"""
+                WITH history AS (
+                    SELECT request_id AS id, 'request' AS kind, request_id, channel,
+                           text, metadata, artifact_ids, created_at AS timestamp,
+                           NULL AS sequence, NULL AS superseded_by
+                    FROM messages
+                    UNION ALL
+                    SELECT id, kind, request_id, channel, text, metadata, artifact_ids,
+                           received_at, sequence, superseded_by
+                    FROM received_messages
+                )
+                SELECT * FROM history {where}
+                ORDER BY timestamp DESC, kind DESC, id DESC
+                LIMIT :page_size
+                """,
+                parameters,
+            ).fetchall()
+            next_cursor = None
+            if len(rows) > query.limit:
+                last = rows[query.limit - 1]
+                next_cursor = base64.urlsafe_b64encode(
+                    _HISTORY_CURSOR.dump_json((last["timestamp"], last["kind"], last["id"]))
+                ).decode("ascii")
+            return {
+                "entries": [public_history(row) for row in rows[: query.limit]],
+                "next_cursor": next_cursor,
+            }
+
+        return await self.run(read)
+
     async def latest_received_sequence(self, *, channel: str | None = None) -> int:
         def query(db):
             if channel is None:
@@ -953,3 +1023,21 @@ def public_received(row: dict) -> dict[str, Any]:
     if ids:
         result["artifact_ids"] = ids
     return result
+
+
+def public_history(row: sqlite3.Row) -> dict[str, Any]:
+    entry = {
+        "id": row["id"],
+        "kind": row["kind"],
+        "request_id": row["request_id"],
+        "channel": row["channel"],
+        "text": row["text"],
+        "metadata": json.loads(row["metadata"]),
+        "artifact_ids": json.loads(row["artifact_ids"]),
+        "timestamp": iso8601(row["timestamp"]),
+    }
+    if row["sequence"] is not None:
+        entry["sequence"] = row["sequence"]
+    if row["superseded_by"] is not None:
+        entry["superseded_by"] = row["superseded_by"]
+    return entry

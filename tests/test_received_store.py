@@ -7,7 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from dots_bridge.errors import BridgeError
-from dots_bridge.models import iso8601
+from dots_bridge.models import HistoryQuery, iso8601
 from dots_bridge.store import Store
 
 STORAGE_KEY = Fernet.generate_key().decode()
@@ -58,6 +58,35 @@ async def push(store, key="push-1", *, channel="default", text="hello", metadata
         idempotency_key=key,
         fingerprint=json.dumps([text, channel, metadata], sort_keys=True),
     )
+
+
+async def test_history_filters_and_paginates_identical_timestamps(store):
+    await add_request(store, channel="chat")
+    await store.save_reply("request-1", "answer")
+    notification = await push(store, channel="chat", text="notice")
+    await push(store, key="other-channel", channel="other")
+    await store.get_consumer_cursor("novia", "chat")
+
+    def set_times(db):
+        db.execute("UPDATE messages SET created_at=2.25")
+        db.execute("UPDATE received_messages SET received_at=2.25")
+
+    await store.run(set_times)
+    filters = {"channel": "chat", "since": iso8601(2.25), "until": iso8601(3)}
+    first = await store.list_history(HistoryQuery(limit=1, **filters))
+    second = await store.list_history(HistoryQuery(before=first["next_cursor"], **filters))
+    entries = first["entries"] + second["entries"]
+    assert [entry["kind"] for entry in entries] == ["request", "reply", "push"]
+    assert len({entry["id"] for entry in entries}) == 3
+    assert second["next_cursor"] is None
+    assert entries[-1]["id"] == notification["id"]
+    assert entries[-1]["request_id"] is None
+    assert await store.get_consumer_cursor("novia", "chat") == 0
+    by_request = await store.list_history(HistoryQuery(request_id="request-1"))
+    assert by_request["entries"] == entries[:2]
+    assert (await store.list_history(HistoryQuery(until=iso8601(2.25))))["entries"] == []
+    with pytest.raises(BridgeError, match="Invalid history cursor"):
+        await store.list_history(HistoryQuery(before="HH!"))
 
 
 async def test_reply_is_appended_once_with_original_request_context(store):

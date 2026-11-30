@@ -23,6 +23,7 @@ from .models import (
     EVENT,
     EVENT_NAME,
     CancellationInput,
+    HistoryQuery,
     MessageInput,
     ProgressInput,
     ReceivedAcknowledgement,
@@ -176,6 +177,10 @@ class DotsBridge:
         return await self.store.list_response_messages(
             request_id, after=query.after, limit=query.limit
         )
+
+    async def list_history(self, query: HistoryQuery) -> dict:
+        await self.initialize()
+        return await self.store.list_history(query)
 
     async def get_consumer_cursor(self, consumer_id: str, channel: str | None = None) -> int:
         self._validate_consumer(consumer_id, channel)

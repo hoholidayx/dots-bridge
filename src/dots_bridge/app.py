@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from .auth import PersonalOAuth
 from .bridge import DotsBridge
 from .config import Settings
 from .errors import BridgeError
+from .host_mcp import create_host_mcp
 from .mcp import create_mcp
 from .models import MessageInput, ReceivedAcknowledgement, ReceivedQuery
 
@@ -119,6 +120,15 @@ def create_app(
         allowed_hosts=allowed_hosts,
         allowed_origins=[settings.public_base_url, *local_origins],
     )
+    host_app = None
+    if settings.host_mcp_token_sha256 is not None:
+        host_app = create_host_mcp(bridge, settings.host_mcp_token_sha256).http_app(
+            path="/mcp",
+            json_response=True,
+            stateless_http=True,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=sorted(local_origins),
+        )
 
     def authorize(request: Request):
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
@@ -253,7 +263,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         await bridge.initialize()
-        async with mcp_app.router.lifespan_context(mcp_app):
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(mcp_app.router.lifespan_context(mcp_app))
+            if host_app is not None:
+                await stack.enter_async_context(host_app.router.lifespan_context(host_app))
             try:
                 if start_worker:
                     await bridge.start()
@@ -274,6 +287,7 @@ def create_app(
             Route("/api/received", received),
             Route("/api/consumers/{consumer_id}", consumer_cursor),
             Route("/api/consumers/{consumer_id}/ack", acknowledge, methods=["POST"]),
+            *([Mount("/host", app=host_app)] if host_app is not None else []),
             Mount("/", app=mcp_app),
         ],
         lifespan=lifespan,

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ArtifactId = Annotated[str, Field(pattern=r"^art_[0-9a-f]{32}$")]
 ArtifactIds = Annotated[list[ArtifactId], Field(max_length=4)]
@@ -142,6 +142,28 @@ class ReceivedConsumer(BaseModel):
 
     consumer_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
     channel: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+
+
+class HistoryQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    channel: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+    request_id: str | None = Field(default=None, min_length=1, max_length=200)
+    since: AwareDatetime | None = None
+    until: AwareDatetime | None = None
+    before: str | None = Field(default=None, min_length=1, max_length=512)
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("since", "until", mode="before")
+    @classmethod
+    def parse_time(cls, value):
+        return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.since is not None and self.until is not None and self.since >= self.until:
+            raise ValueError("since must precede until")
+        return self
 
 
 EVENT_NAME = "app.message.created"
