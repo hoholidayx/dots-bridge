@@ -1,8 +1,10 @@
 # Dots 本地服务
 
-一台 Mac 为一个所有者维护一个 Dot 收件箱。宿主通过本地 HTTP 发送消息、读取事件和下载附件。服务在宿主离线期间继续接收回复、归档主动推送和附件。远端上下文由 Dot 维护。
+一台 Mac 为一个所有者维护一个 Dot 收件箱。宿主通过本地 HTTP 发送消息、读取事件和下载附件。服务在宿主离线期间继续接收回复、归档主动推送和附件。远端上下文由 Dot 维护。[部署架构](../DEPLOYMENT.md#网络和目录)
 
 ## 安装与启动
+
+### 独立运行
 
 从本目录运行。Python 版本见 `.python-version`，客户端由同一仓库的父包提供。
 
@@ -13,9 +15,26 @@ uv sync --locked
 .venv/bin/dots-local status
 ```
 
-`init` 用于新的空目录。默认数据目录为 Novia 的 `local/dots-local-service/`。可通过 `DOTS_LOCAL_DIR` 或命令前置参数 `--data` 指定。初始化导入现有 NAS 地址与受信证书，并复制应用 token。配置保存在 `config.json`，包含 NAS 地址和端口、上游模式、应用监听端口、channel 和可选的固定 subscription_id。修改配置后重启。证书轮换时从可信管理通道更新 `nas.crt`。
+`init` 用于新的空目录。默认数据目录是仓库同级的 `local/dots-local-service/`，可通过 `DOTS_LOCAL_DIR` 或命令前置参数 `--data` 指定。初始化导入现有 NAS 地址与受信证书，并复制 Bridge 应用 token。`config.json` 保存 NAS 地址和端口、上游模式、宿主监听端口、channel 和可选的 `subscription_id`。修改配置后重启。证书轮换时从可信管理通道更新 `nas.crt`。
 
-管理脚本支持 `start`、`stop`、`restart`、`status`。默认监听 `127.0.0.1:18767`，标准输出和错误保存在数据目录的 `service.log`。状态检查核验进程身份、端口归属与本地健康。宿主 API 的 status 另外显示上游、订阅、待发、未读和待归档数量。没有订阅时在目标 Dot 上订阅 `default` 的 `app.message.created`；有多个匹配时设置 `subscription_id`。
+管理脚本支持 `start`、`stop`、`restart`、`status`。默认监听 `127.0.0.1:18767`，标准输出和错误保存在数据目录的 `service.log`。状态检查核验进程身份、端口归属与本地健康。
+
+### 在 Novia 中运行
+
+从 Novia 根目录运行 `./scripts/dots_manage`。它为本地服务、宿主 CLI 和应急中转统一选用 `services/runtime/` 下的私有目录。已有数据时沿用原目录，换机时先恢复备份。[Novia 管理脚本](https://github.com/hoholidayx/novia/blob/main/scripts/dots_manage)
+
+新检出先运行 `(cd services/dots-bridge/local-service && uv sync --locked)` 安装依赖。首次配置空目录时，执行 `./scripts/dots_manage cli init --relay services/runtime/dots-bridge --bridge-token-file /path/to/private/bridge.token`。`--relay` 目录需包含 `tunnel.json` 和 `dots-nas.crt`。
+
+私有目录准备好后，启动并检查本地服务。
+
+```sh
+./scripts/dots_manage start
+./scripts/dots_manage status
+curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:18767/health
+./scripts/dots_manage cli status
+```
+
+`/health` 验证本地 HTTP 和 SQLite。业务状态另外显示 `upstream`、`subscription`、`initialized`、待发、未读和待归档数量。宿主已接管时，用 `./scripts/dots_manage cli --token-file /path/to/current-host.token status` 查询。订阅缺失时，在目标 Dot 上订阅该 channel 的 `app.message.created`。有多个匹配时，在 `config.json` 设置目标 `subscription_id` 后重启。
 
 ## 宿主接入
 
@@ -62,17 +81,17 @@ uv sync --locked
 
 ## SSH 应急与回滚
 
-日常使用 `nas_https`，新进程直连 NAS。应急时从本目录执行以下步骤。
+日常使用 `nas_https` 直连 NAS。以下命令从 Novia 根目录执行。独立检出从本目录使用 `../scripts/manage-tunnel.py` 和 `./manage.py`，分别通过 `DOTS_RELAY_DIR`、`DOTS_LOCAL_DIR` 选择现有私有目录。
 
-1. 使用 `../scripts/manage-tunnel.py start --transport ssh`，通过 status 确认显示 `via ssh`。如旧 NAS relay 正在管理同一端口，显式使用 `restart --transport ssh` 切换。
-2. 将私有配置的 `mode` 改为 `ssh_loopback`，运行 `./manage.py restart` 和 `.venv/bin/dots-local status`。传输切换使用同一数据库和消费身份。
-3. NAS 恢复后将 `mode` 改回 `nas_https`，重启并确认订阅正常，再用 `../scripts/manage-tunnel.py stop` 关闭 SSH 转发。
+1. 运行 `./scripts/dots_manage relay start --transport ssh`，通过 `./scripts/dots_manage relay status` 确认显示 `via ssh`。已有 NAS 中转在运行时，用 `./scripts/dots_manage relay restart --transport ssh` 切换。
+2. 将私有 `config.json` 的 `mode` 改为 `ssh_loopback`，运行 `./scripts/dots_manage restart` 和 `./scripts/dots_manage cli status`。传输切换沿用同一数据库和消费身份。
+3. NAS 恢复后将 `mode` 改回 `nas_https`，重启本地服务并确认订阅正常。仅供应急使用的中转可用 `./scripts/dots_manage relay stop` 关闭。旧应用仍依赖 `18765` 时，运行 `./scripts/dots_manage relay restart --transport nas` 切回 NAS。
 
-需要回退至旧应用直连流程时，停止本地服务，保留数据目录，用 `../scripts/manage-tunnel.py start --transport nas` 恢复旧入口。已落盘但尚未发出的本地请求会在下次启动本服务时续发。
+需要回退至旧应用直连流程时，停止本地服务，保留数据目录，并按部署文档恢复 `18765` 中转。已落盘但尚未发出的本地请求会在下次启动本服务时续发。[旧应用回环转发](../DEPLOYMENT.md#旧应用回环转发)
 
 ## 备份与恢复
 
-停止本服务并确认进程退出后，将**整个私有数据目录**复制到受保护的位置，包括配置、证书、凭据、数据库及可能存在的 WAL、附件目录。恢复到新目录后，以 `DOTS_LOCAL_DIR` 指向副本启动。只有一个实例可以使用同一份 Bridge 消费身份；原实例需要保持停止。恢复保留副本时刻的宿主凭据和未读位置，必要时重新 takeover。服务补读从副本游标到远端已确认位置的事件。备份之后才在本地创建且未进入备份的发件或宿主确认无法从副本还原。
+停止本服务并确认进程退出后，将**整个私有数据目录**复制到受保护的位置，包括配置、证书、凭据、`inbox.sqlite3` 及可能存在的 WAL 和 `files/` 附件目录。当前宿主 token 若保存在目录之外，单独备份。恢复到新目录后，以 `DOTS_LOCAL_DIR` 指向副本启动。原实例保持停止，同一 Bridge 消费身份只运行一个实例。恢复保留副本时刻的宿主凭据和未读位置，必要时重新接管。服务补读从副本游标到远端已确认位置的事件。备份之后才在本地创建且未进入备份的发件或宿主确认无法从副本还原。
 
 ## 开发验证
 

@@ -11,7 +11,7 @@ dots-bridge connects to a dot as one of those apps, so your own application can 
 
 <a id="features"></a>
 
-For the standalone Mac host, see the [local service setup and host API](local-service/README.md).
+See the [standalone Mac host API](local-service/README.md) and the [Novia deployment diagram and runbook](DEPLOYMENT.md#网络和目录).
 
 ## 💎 Features
 
@@ -34,7 +34,7 @@ See the [OpenAI MCP Events documentation](https://developers.openai.com/plugins/
 Clone the repository and install:
 
 ```sh
-git clone https://github.com/uezo/dots-bridge.git
+git clone https://github.com/hoholidayx/dots-bridge.git
 cd dots-bridge
 
 python -m pip install -e '.[chat]'
@@ -177,28 +177,33 @@ See the [compatibility notes](docs/reference.md#openai-compatible-protocol) for 
 
 ## ⚙️ How It Works
 
-The bridge exposes an HTTP API to applications and an MCP server to dots.
-The optional OpenAI connector runs as a separate process and uses the bridge's HTTP API.
+The bridge exposes a native HTTP API to applications and a FastMCP server to dots. The Mac local service and the OpenAI connector run as separate processes and use the native HTTP API.
 
 ```mermaid
-flowchart LR
-    App[Application / Personal agent]
-    Connector[OpenAI connector :8766]
-    Bridge[dots-bridge :8765]
-    Store[(SQLite)]
-    Dot[OpenAI dots]
-    App <-->|Python / HTTP| Bridge
-    App <-->|REST / SSE / WebSocket| Connector
-    Connector <-->|HTTP| Bridge
-    Bridge -->|MCP Events / HTTPS Webhook| Dot
-    Dot -->|MCP tools / OAuth| Bridge
+flowchart TB
+    App["Application or agent"]
+    Local["Mac local service · :18767<br/>Durable inbox"]
+    Connector["OpenAI connector · :8766"]
+    Bridge["dots-bridge · :8765<br/>HTTP, MCP and delivery"]
+    Store[("Bridge SQLite")]
+    Dot["OpenAI Dot"]
+
+    App -->|"Python client or HTTP"| Bridge
+    App -->|"Host HTTP API"| Local
+    App -->|"REST / SSE / WebSocket"| Connector
+    Local -->|"Native HTTP API"| Bridge
+    Connector -->|"Native HTTP API"| Bridge
+    Bridge -->|"Signed webhook"| Dot
+    Dot -->|"MCP tools with OAuth"| Bridge
     Bridge <--> Store
 ```
 
-1. Your application sends a request. The bridge stores it in SQLite and returns a `request_id`.
-2. The bridge delivers an `app.message.created` event to the subscribed dot over HTTPS.
-3. The dot processes the request and calls MCP tools to send progress updates and a final answer.
-4. Your application receives the results through callbacks, HTTP, SSE, or WebSocket.
+1. Your application submits a request. The bridge saves it in SQLite and returns a `request_id`.
+2. The delivery worker sends `app.message.created` to the subscribed dot. A successful webhook response sets the delivery status to `accepted`.
+3. The dot calls MCP tools to send progress and the final reply. The bridge stores them as ordered receipts alongside proactive pushes and cancellation events.
+4. Native clients poll for receipts. The OpenAI connector translates them to its protocol, and the Mac service stores them in its own inbox before acknowledging them to the bridge.
+
+With R2 configured, applications and dots can exchange attachments using short-lived upload and download URLs. The Mac service archives incoming files locally. See the [attachment protocol](docs/reference.md#attachments-and-final-sends) and the [deployed network paths](DEPLOYMENT.md#网络和目录).
 
 ### Message types
 
@@ -566,7 +571,7 @@ Progress updates do not extend the wait. A wait timeout does not cancel an alrea
 
 ## 🛠️ Operations
 
-- **Start and stop** — The bridge and connector run in the foreground. Stop each with Ctrl+C. Run the bridge with one worker.
+- **Start and stop** — The quick-start commands run in the foreground. Run the bridge with one worker. For Novia, use the project service managers documented in the [VPS runbook](DEPLOYMENT.md#启停与验收) and the [Mac runbook](local-service/README.md#在-novia-中运行).
 - **Persistence** — SQLite stores requests, receipts, OAuth state, subscriptions, and consumer checkpoints. Pending deliveries resume after a restart.
 - **Backups** — Keep the configuration and SQLite database. Message bodies, replies, and metadata are not encrypted at rest by the bridge.
 - **Tool updates** — After changing MCP tools, restart the bridge and connector, then rescan tools and events in dots.

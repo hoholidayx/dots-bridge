@@ -206,7 +206,7 @@ It does not affect other consumers' processing positions.
 
 ## 🌐 HTTP API
 
-`/api/*` requires `Authorization: Bearer <api_key>`. Only JSON is accepted.
+These are the native endpoints on the bridge process. `/api/*` requires `Authorization: Bearer <api_key>` and uses JSON request bodies. The standalone Mac service has a separate `/v1/*` host API and host token. It stores its own inbox and acknowledgements. See the [host API](../local-service/README.md#http-api) and [deployment diagram](../DEPLOYMENT.md#网络和目录).
 
 | Method and path | Description |
 | --- | --- |
