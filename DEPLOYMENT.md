@@ -257,4 +257,8 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 
 ### 旧 Mac 数据恢复
 
-迁移前在停止旧进程的情况下备份整个本地私有数据目录。先确认本地待发与未读均已处理，再用最后已处理回执的 VPS 序号初始化新消费游标。旧版 Mac 收件箱和回环转发工具可从独立检出的 `19cf786` 恢复，使用备份中的数据库、附件及配置。[旧版本的恢复与管理步骤](https://github.com/hoholidayx/dots-bridge/blob/19cf786fb0a3391a232971ae7d3bb1fc3a5eabd9/local-service/README.md#备份与恢复)
+Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。远程 MCP 仍使用 `services/runtime/dots-host-mcp/` 内的 `host.token` 和 `nas.crt`。
+
+切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 Novia 项目内的 `services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
+
+需要读取旧记录或恢复旧服务时，可在独立目录检出 `19cf786`，使用备份中的数据库、附件及配置。若需重新迁移旧数据，先确认本地待发和未读均已处理，再用最后已处理回执的 VPS 序号初始化新消费游标。[旧版本的恢复与管理步骤](https://github.com/hoholidayx/dots-bridge/blob/19cf786fb0a3391a232971ae7d3bb1fc3a5eabd9/local-service/README.md#备份与恢复)
