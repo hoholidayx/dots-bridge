@@ -85,7 +85,12 @@ async def call_tool(client, token, name, **arguments):
 
 async def test_host_mcp_sends_r2_attachment_and_reads_its_metadata(tmp_path):
     objects = LocalObjects()
-    async with running_app(tmp_path, host_mcp=True, artifact_storage=objects) as (client, *_):
+    async with running_app(tmp_path, host_mcp=True, artifact_storage=objects) as (
+        client,
+        _,
+        bridge,
+        _,
+    ):
         dot_token = (await login(client))["access_token"]
         await subscribe(client, dot_token)
         data = b"host file"
@@ -100,6 +105,28 @@ async def test_host_mcp_sends_r2_attachment_and_reads_its_metadata(tmp_path):
         }
         sent = await host_tool(client, "send_message", {"message": message})
         assert sent["structuredContent"]["artifact_ids"] == [grant["artifact_id"]]
+        pending = await bridge.request_artifact_upload(
+            upload_fields("pending", "pending.txt", b"x")
+        )
+        head_calls = objects.head_calls
+        objects.unavailable = True
+        result = await host_tool(
+            client,
+            "list_artifact_metadata",
+            {"artifact_ids": [grant["artifact_id"], pending["artifact_id"], "art_" + "0" * 32]},
+        )
+        assert result["structuredContent"] == {
+            "artifacts": [
+                {
+                    "artifact_id": grant["artifact_id"],
+                    "filename": "host.txt",
+                    "content_type": OBJECT_CONTENT_TYPE,
+                    "size_bytes": len(data),
+                }
+            ]
+        }
+        assert objects.head_calls == head_calls
+        objects.unavailable = False
         result = await host_tool(
             client, "get_artifact_download", {"artifact_id": grant["artifact_id"]}
         )

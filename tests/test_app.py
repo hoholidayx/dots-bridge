@@ -198,6 +198,7 @@ async def test_host_mcp_auth_and_legacy_initialization(tmp_path):
             "list_history",
             "request_artifact_upload",
             "get_artifact_download",
+            "list_artifact_metadata",
             "preview_management",
             "apply_management",
         }

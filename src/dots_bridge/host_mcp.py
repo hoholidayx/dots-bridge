@@ -120,6 +120,13 @@ def create_host_mcp(bridge: DotsBridge, token_digest: str) -> FastMCP:
         """Get a signed R2 download URL and metadata for a published attachment."""
         return await _call(bridge.get_artifact_download(artifact_id))
 
+    @mcp.tool(annotations=READ_ONLY)
+    async def list_artifact_metadata(
+        artifact_ids: Annotated[list[ArtifactId], Field(min_length=1, max_length=25)],
+    ) -> dict:
+        """Read stored file metadata in one call. Missing and unpublished IDs are omitted."""
+        return await _call(bridge.list_artifact_metadata(artifact_ids))
+
     @mcp.tool(annotations=IDEMPOTENT_WRITE)
     async def preview_management(operation_id: UUID, selection: Selection) -> dict:
         """Preview and freeze explicit removal targets or all terminal data before a cutoff."""

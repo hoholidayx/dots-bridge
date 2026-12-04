@@ -94,6 +94,10 @@ class DotsBridge:
         await self.initialize()
         return await service.get_download(artifact_id)
 
+    async def list_artifact_metadata(self, artifact_ids: list[str]) -> dict:
+        await self.initialize()
+        return {"artifacts": await self.store.artifact_metadata(self.owner_user_id, artifact_ids)}
+
     async def preview_management(self, operation_id: UUID, selection: Selection) -> dict:
         await self.initialize()
         return await self._maintenance.preview(operation_id, selection)

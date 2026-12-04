@@ -216,6 +216,7 @@ Connect to `/host/mcp` using MCP Streamable HTTP. Send the dedicated raw token a
 | `list_history` | Optional `query` contains `channel`, `request_id`, `since` (inclusive), `until` (exclusive), `before` and `limit` (1–100, default 20). Use ISO 8601 timestamps with a timezone. Returns `entries` and `next_cursor`. |
 | `request_artifact_upload` | `artifact` contains the filename, byte length, Base64 MD5 digest, idempotency key and optional content type. Use the grant to upload directly to R2. |
 | `get_artifact_download` | `artifact_id` returns a short-lived direct download URL and file metadata. |
+| `list_artifact_metadata` | Pass up to 25 `artifact_ids` for published attachment names, sizes and content types. Reads Bridge metadata without contacting R2. |
 | `preview_management` | `operation_id` is a UUID. `selection` accepts explicit `targets` or an ISO 8601 `before` cutoff with timezone. Saves the confirmed scope and returns counts. |
 | `apply_management` | Applies the preview with the same `operation_id`. Returns removed and skipped counts and `pending_files`. Repeat the ID to finish pending R2 deletions. |
 

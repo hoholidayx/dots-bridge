@@ -417,9 +417,9 @@ class Store:
         return await self.run(reserve)
 
     @staticmethod
-    def _artifact_rows(db, owner: str, ids: list[str]) -> list[dict]:
+    def _artifact_index(db, owner: str, ids: list[str]) -> dict[str, dict]:
         placeholders = ",".join("?" for _ in ids)
-        rows = {
+        return {
             row["id"]: dict(row)
             for row in db.execute(
                 f"SELECT * FROM artifacts WHERE owner=? AND deleting_by IS NULL "
@@ -427,12 +427,26 @@ class Store:
                 (owner, *ids),
             )
         }
+
+    @classmethod
+    def _artifact_rows(cls, db, owner: str, ids: list[str]) -> list[dict]:
+        rows = cls._artifact_index(db, owner, ids)
         if len(rows) != len(ids):
             raise artifact_not_found()
         return [rows[artifact_id] for artifact_id in ids]
 
     async def artifacts(self, owner: str, ids: list[str]) -> list[dict]:
         return await self.run(lambda db: self._artifact_rows(db, owner, ids))
+
+    async def artifact_metadata(self, owner: str, ids: list[str]) -> list[dict]:
+        def read(db):
+            return [
+                public_artifact(row)
+                for row in self._artifact_index(db, owner, ids).values()
+                if row["etag"] is not None
+            ]
+
+        return await self.run(read)
 
     @classmethod
     def _confirm_artifacts(cls, db, owner: str, verified: dict[str, str]) -> None:
@@ -1047,6 +1061,15 @@ class Store:
             ).rowcount
 
         return await self.run(prune)
+
+
+def public_artifact(row: dict) -> dict[str, Any]:
+    return {
+        "artifact_id": row["id"],
+        "filename": row["filename"],
+        "content_type": row["content_type"],
+        "size_bytes": row["size_bytes"],
+    }
 
 
 def public_message(row: dict) -> dict[str, Any]:

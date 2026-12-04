@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from .config import R2Settings
 from .errors import BridgeError, artifact_changed, artifact_not_found
 from .models import ARTIFACT_TTL_SECONDS, iso8601
-from .store import Store
+from .store import Store, public_artifact
 
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 OBJECT_CONTENT_TYPE = "application/octet-stream"
@@ -242,10 +242,7 @@ class ArtifactService:
         await self._verify_object(artifact, downloading=True)
         expires_at = iso8601(int(time.time()) + ARTIFACT_TTL_SECONDS)
         return {
-            "artifact_id": artifact_id,
-            "filename": artifact["filename"],
-            "content_type": artifact["content_type"],
-            "size_bytes": artifact["size_bytes"],
+            **public_artifact(artifact),
             "download_url": self.storage.download_url(artifact),
             "expires_at": expires_at,
         }
