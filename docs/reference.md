@@ -216,10 +216,14 @@ Connect to `/host/mcp` using MCP Streamable HTTP. Send the dedicated raw token a
 | `list_history` | Optional `query` contains `channel`, `request_id`, `since` (inclusive), `until` (exclusive), `before` and `limit` (1–100, default 20). Use ISO 8601 timestamps with a timezone. Returns `entries` and `next_cursor`. |
 | `request_artifact_upload` | `artifact` contains the filename, byte length, Base64 MD5 digest, idempotency key and optional content type. Use the grant to upload directly to R2. |
 | `get_artifact_download` | `artifact_id` returns a short-lived direct download URL and file metadata. |
+| `preview_management` | `operation_id` is a UUID. `selection` accepts explicit `targets` or an ISO 8601 `before` cutoff with timezone. Saves the confirmed scope and returns counts. |
+| `apply_management` | Applies the preview with the same `operation_id`. Returns removed and skipped counts and `pending_files`. Repeat the ID to finish pending R2 deletions. |
 
 Read and process the inbox in order, then ACK the last successfully processed receipt. Repeating a read before ACK returns the same unprocessed receipt IDs. Assign one stable consumer ID per logical consumer and use the same channel filter on each call. A new consumer starts at 0. Deduplicate external effects by receipt ID. On reconnect the VPS can supply receipts recorded while the host was offline. Drafts created without network access need client-side storage until submission.
 
 History covers the Bridge's outbound requests and incoming progress, replies, pushes and cancellations. Each entry contains `id`, `kind`, `request_id`, `channel`, `text`, `metadata`, `artifact_ids` and `timestamp`. Receipt entries include `sequence`, and replacement cancellations include `superseded_by`. To get the next page, set `before` to the returned `next_cursor` and reuse the filters. History reads and inbox ACKs use independent cursors. Manual pruning removes eligible requests and retains their receipts. The Dot maintains its own ChatGPT conversation. [Storage behavior](#storage-delivery-and-operations)
+
+Explicit management targets use `kind` and `id`. `request` includes the request's receipts. `receipt` targets one receipt. `terminal_receipt` takes a request ID and `event` of `reply` or `cancel`. `reply_artifact` takes a request ID, and `receipt_artifact` takes a receipt ID. Both accept `artifact_id` and remove that message's reference. In-flight requests are skipped. R2 originals can be removed once their last reference and active upload grant are gone. Removed receipts retain the sequence needed for an ACK already in flight.
 
 <a id="http-api"></a>
 

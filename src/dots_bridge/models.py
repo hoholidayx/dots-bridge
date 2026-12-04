@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -6,6 +8,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 ArtifactId = Annotated[str, Field(pattern=r"^art_[0-9a-f]{32}$")]
 ArtifactIds = Annotated[list[ArtifactId], Field(max_length=4)]
 SendKind = Literal["push", "reply"]
+ARTIFACT_TTL_SECONDS = 600
+
+
+def reply_fingerprint(text: str, ids: list[str]) -> str:
+    return hashlib.sha256(json.dumps([text, ids], ensure_ascii=False).encode()).hexdigest()
 
 
 def iso8601(timestamp: float) -> str:

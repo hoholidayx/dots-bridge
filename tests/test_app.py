@@ -198,6 +198,8 @@ async def test_host_mcp_auth_and_legacy_initialization(tmp_path):
             "list_history",
             "request_artifact_upload",
             "get_artifact_download",
+            "preview_management",
+            "apply_management",
         }
         assert (await rpc(client, token, "tools/list")).status_code == 200
 

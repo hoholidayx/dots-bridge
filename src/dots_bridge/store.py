@@ -17,7 +17,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import FiniteFloat, TypeAdapter
 
 from .errors import BridgeError, artifact_changed, artifact_not_found
-from .models import HistoryQuery, iso8601
+from .maintenance import SCHEMA as MAINTENANCE_SCHEMA
+from .models import ARTIFACT_TTL_SECONDS, HistoryQuery, iso8601, reply_fingerprint
 
 T = TypeVar("T")
 _HISTORY_CURSOR = TypeAdapter(tuple[FiniteFloat, str, str])
@@ -163,11 +164,11 @@ class Store:
                 ).fetchone()
                 # executescript commits an existing transaction, so execute the
                 # static schema statements individually to keep migrations atomic.
-                for statement in SCHEMA.split(";"):
+                for statement in (SCHEMA + MAINTENANCE_SCHEMA).split(";"):
                     if statement.strip():
                         db.execute(statement)
                 version = db.execute("SELECT value FROM bridge_meta WHERE key='schema'").fetchone()
-                if version and version[0] not in (b"1", b"2", b"3", b"4", b"5", b"6"):
+                if version and version[0] not in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
                     raise BridgeError(
                         "storage_version", "Unsupported database schema version.", 500
                     )
@@ -184,6 +185,7 @@ class Store:
                     ("cancelled_at", "REAL"),
                     ("artifact_ids", "TEXT NOT NULL DEFAULT '[]'"),
                     ("reply_artifact_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("reply_fingerprint", "TEXT"),
                 ):
                     if name not in columns:
                         db.execute(f"ALTER TABLE messages ADD COLUMN {name} {column_type}")
@@ -203,7 +205,7 @@ class Store:
                         "INSERT INTO bridge_meta VALUES ('key_check', ?)",
                         (self.cipher.encrypt(b"dots-bridge"),),
                     )
-                if had_received and (not version or version[0] not in (b"5", b"6")):
+                if had_received and (not version or version[0] not in (b"5", b"6", b"7")):
                     self._migrate_received_messages(db)
                 else:
                     db.execute(RECEIVED_TABLE_SCHEMA)
@@ -218,12 +220,36 @@ class Store:
                 for statement in RECEIVED_INDEX_SCHEMA.split(";"):
                     if statement.strip():
                         db.execute(statement)
+                artifact_columns = {row[1] for row in db.execute("PRAGMA table_info(artifacts)")}
+                if "upload_until" not in artifact_columns:
+                    db.execute(
+                        "ALTER TABLE artifacts ADD COLUMN created_at REAL NOT NULL DEFAULT 0"
+                    )
+                    db.execute(
+                        "ALTER TABLE artifacts ADD COLUMN upload_until REAL NOT NULL DEFAULT 0"
+                    )
+                    db.execute("ALTER TABLE artifacts ADD COLUMN deleting_by TEXT")
+                    now = time.time()
+                    db.execute(
+                        "UPDATE artifacts SET created_at=?, upload_until=?",
+                        (now, now + ARTIFACT_TTL_SECONDS),
+                    )
+                if "delete_attempts" not in artifact_columns:
+                    db.execute(
+                        "ALTER TABLE artifacts ADD COLUMN "
+                        "delete_attempts INTEGER NOT NULL DEFAULT 0"
+                    )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS artifacts_deleting ON artifacts(deleting_by)"
+                )
                 # A final reply is backfilled even when progress for the same
                 # request already exists. The partial unique index prevents repeats.
                 replies = db.execute(
                     "SELECT * FROM messages WHERE reply IS NOT NULL AND request_id NOT IN "
                     "(SELECT request_id FROM received_messages "
                     "WHERE kind='reply' AND request_id IS NOT NULL) "
+                    "AND NOT EXISTS (SELECT 1 FROM removed_receipts r "
+                    "WHERE r.request_id=messages.request_id AND r.kind='reply') "
                     "ORDER BY COALESCE(replied_at, created_at), request_id"
                 ).fetchall()
                 for reply in replies:
@@ -231,7 +257,7 @@ class Store:
                 db.execute(
                     "INSERT INTO bridge_meta VALUES ('schema', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (b"6",),
+                    (b"7",),
                 )
 
             await self.run(setup)
@@ -328,22 +354,34 @@ class Store:
 
         await self.run(revoke)
 
-    async def by_idempotency_key(self, key: str) -> dict | None:
-        def query(db):
-            row = db.execute("SELECT * FROM messages WHERE idempotency_key=?", (key,)).fetchone()
-            return dict(row) if row else None
+    @staticmethod
+    def _by_idempotency_key(db, key: str) -> dict | None:
+        row = db.execute("SELECT * FROM messages WHERE idempotency_key=?", (key,)).fetchone()
+        if row:
+            return dict(row)
+        removed = db.execute(
+            "SELECT request_id,fingerprint FROM removed_requests WHERE idempotency_key=?", (key,)
+        ).fetchone()
+        return {**dict(removed), "removed": True} if removed else None
 
-        return await self.run(query)
+    async def by_idempotency_key(self, key: str) -> dict | None:
+        return await self.run(lambda db: self._by_idempotency_key(db, key))
 
     async def reserve_artifact(
         self, owner: str, artifact_id: str, object_key: str, upload: dict
     ) -> dict:
         def reserve(db):
             db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM removed_artifacts WHERE owner=? AND idempotency_key=?",
+                (owner, upload["idempotency_key"]),
+            ).fetchone():
+                raise artifact_not_found()
+            now = time.time()
             db.execute(
                 "INSERT INTO artifacts "
                 "(id, owner, object_key, filename, content_type, size_bytes, "
-                "content_md5, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "content_md5, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(owner, idempotency_key) DO NOTHING",
                 (
                     artifact_id,
@@ -354,17 +392,27 @@ class Store:
                     upload["size_bytes"],
                     upload["content_md5"],
                     upload["idempotency_key"],
+                    now,
                 ),
             )
             row = db.execute(
                 "SELECT * FROM artifacts WHERE owner=? AND idempotency_key=?",
                 (owner, upload["idempotency_key"]),
             ).fetchone()
+            if row["deleting_by"]:
+                raise artifact_not_found()
             if any(row[field] != value for field, value in upload.items()):
                 raise BridgeError(
                     "idempotency_conflict", "This upload key was used with different input.", 409
                 )
-            return dict(row)
+            artifact = dict(row)
+            if row["etag"] is None:
+                artifact["upload_until"] = now + ARTIFACT_TTL_SECONDS
+                db.execute(
+                    "UPDATE artifacts SET upload_until=? WHERE id=?",
+                    (artifact["upload_until"], row["id"]),
+                )
+            return artifact
 
         return await self.run(reserve)
 
@@ -374,7 +422,9 @@ class Store:
         rows = {
             row["id"]: dict(row)
             for row in db.execute(
-                f"SELECT * FROM artifacts WHERE owner=? AND id IN ({placeholders})", (owner, *ids)
+                f"SELECT * FROM artifacts WHERE owner=? AND deleting_by IS NULL "
+                f"AND id IN ({placeholders})",
+                (owner, *ids),
             )
         }
         if len(rows) != len(ids):
@@ -407,11 +457,9 @@ class Store:
             # Serialize idempotency lookup and insert against other submitters.
             db.execute("BEGIN IMMEDIATE")
             if message["idempotency_key"]:
-                row = db.execute(
-                    "SELECT * FROM messages WHERE idempotency_key=?", (message["idempotency_key"],)
-                ).fetchone()
+                row = self._by_idempotency_key(db, message["idempotency_key"])
                 if row:
-                    return dict(row)
+                    return row
             subscription = db.execute(
                 "SELECT id FROM subscriptions WHERE id=? AND expires_at>?",
                 (message["subscription_id"], time.time()),
@@ -452,16 +500,17 @@ class Store:
         if row["reply"] is None:
             cls._require_active_request(db, row)
             return None
-        if row["reply"] != text or json.loads(row["reply_artifact_ids"]) != ids:
+        if (
+            row["reply_fingerprint"]
+            or reply_fingerprint(row["reply"], json.loads(row["reply_artifact_ids"]))
+        ) != reply_fingerprint(text, ids):
             raise BridgeError("reply_conflict", "A different final reply is already stored.", 409)
-        return public_received(
-            dict(
-                db.execute(
-                    "SELECT * FROM received_messages WHERE request_id=? AND kind='reply'",
-                    (request_id,),
-                ).fetchone()
-            )
-        )
+        receipt = db.execute(
+            "SELECT * FROM received_messages WHERE request_id=? AND kind='reply'", (request_id,)
+        ).fetchone()
+        if receipt is None:
+            raise BridgeError("receipt_removed", "This reply receipt was removed.", 410)
+        return public_received(dict(receipt))
 
     async def existing_reply(self, request_id: str, text: str, ids: list[str]) -> dict | None:
         def query(db):
@@ -535,6 +584,17 @@ class Store:
                         409,
                     )
                 return public_received(dict(existing))
+            removed = db.execute(
+                "SELECT fingerprint FROM removed_receipts WHERE kind='progress' "
+                "AND request_id=? AND idempotency_key=?",
+                (request_id, idempotency_key),
+            ).fetchone()
+            if removed:
+                if removed["fingerprint"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+                    raise BridgeError(
+                        "idempotency_conflict", "This progress key was already used.", 409
+                    )
+                raise BridgeError("receipt_removed", "This progress receipt was removed.", 410)
             if request["reply"] is not None:
                 raise BridgeError("reply_completed", "This request already has a final reply.", 409)
             self._require_active_request(db, request)
@@ -584,6 +644,16 @@ class Store:
                         409,
                     )
                 return public_received(dict(existing))
+            removed = db.execute(
+                "SELECT superseded_by FROM removed_receipts WHERE kind='cancel' AND request_id=?",
+                (request_id,),
+            ).fetchone()
+            if removed:
+                if removed["superseded_by"] != superseded_by:
+                    raise BridgeError(
+                        "cancellation_conflict", "A different replacement was stored.", 409
+                    )
+                raise BridgeError("receipt_removed", "This cancellation receipt was removed.", 410)
             if request["reply"] is not None:
                 raise BridgeError("reply_completed", "This request already has a final reply.", 409)
             self._require_active_request(db, request)
@@ -676,6 +746,12 @@ class Store:
         row = db.execute(
             "SELECT * FROM received_messages WHERE kind='push' AND idempotency_key=?", (key,)
         ).fetchone()
+        removed = row is None
+        if removed:
+            row = db.execute(
+                "SELECT fingerprint FROM removed_receipts WHERE kind='push' AND idempotency_key=?",
+                (key,),
+            ).fetchone()
         if row is None:
             return None
         if row["fingerprint"] != fingerprint:
@@ -684,6 +760,8 @@ class Store:
                 "This idempotency key was already used with different message content.",
                 409,
             )
+        if removed:
+            raise BridgeError("receipt_removed", "This push receipt was removed.", 410)
         return public_received(dict(row))
 
     async def existing_push(self, key: str, fingerprint: str) -> dict | None:
@@ -885,7 +963,9 @@ class Store:
                 raise BridgeError("invalid_received_cursor", "Invalid received message sequence.")
             if sequence:
                 row = db.execute(
-                    "SELECT channel FROM received_messages WHERE sequence=?", (sequence,)
+                    "SELECT channel FROM received_messages WHERE sequence=? UNION ALL "
+                    "SELECT channel FROM removed_receipts WHERE sequence=?",
+                    (sequence, sequence),
                 ).fetchone()
                 if not row or (channel is not None and row["channel"] != channel):
                     raise BridgeError(

@@ -11,7 +11,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import partial
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from .artifacts import ArtifactService, ObjectStorage, R2Storage
 from .config import Settings
 from .errors import BridgeError
+from .maintenance import Maintenance, Selection
 from .models import (
     EVENT,
     EVENT_NAME,
@@ -60,6 +61,7 @@ class DotsBridge:
             if artifact_storage is not None
             else None
         )
+        self._maintenance = Maintenance(self.store, self.owner_user_id, artifact_storage)
         self.webhook_post = (
             partial(post_webhook, proxy_url=settings.webhook_proxy_url)
             if webhook_post is None
@@ -91,6 +93,14 @@ class DotsBridge:
         service = self._artifact_service()
         await self.initialize()
         return await service.get_download(artifact_id)
+
+    async def preview_management(self, operation_id: UUID, selection: Selection) -> dict:
+        await self.initialize()
+        return await self._maintenance.preview(operation_id, selection)
+
+    async def apply_management(self, operation_id: UUID) -> dict:
+        await self.initialize()
+        return await self._maintenance.apply(operation_id)
 
     async def start(self):
         await self.initialize()
@@ -443,6 +453,8 @@ class DotsBridge:
             raise BridgeError(
                 "idempotency_conflict", "This idempotency key was used with different input.", 409
             )
+        if row.get("removed"):
+            raise BridgeError("message_not_found", "This request was removed.", 404)
         return public_message(row)
 
     async def get_message(self, request_id: str) -> dict:

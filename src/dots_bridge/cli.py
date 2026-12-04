@@ -9,6 +9,8 @@ import logging
 import sys
 import time
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import ValidationError
@@ -88,6 +90,10 @@ def _parser() -> argparse.ArgumentParser:
         "prune", "Delete terminal messages whose expiry is older than the retention period"
     )
     prune.add_argument("--days", type=_number, default=30.0, help="Retention days (default: 30)")
+    cleanup = command("cleanup", "Preview or apply Dots history and orphan attachment cleanup")
+    scope = cleanup.add_mutually_exclusive_group()
+    scope.add_argument("--days", type=_number, help="Preview data older than this (default: 30)")
+    scope.add_argument("--apply", type=UUID, metavar="OPERATION_ID", help="Apply a saved preview")
     command("revoke", "Revoke all OAuth credentials and dots subscriptions")
     return parser
 
@@ -142,6 +148,23 @@ async def _maintenance(settings: Settings, command: str, days: float = 30) -> di
         await bridge.close()
 
 
+async def _cleanup(settings: Settings, operation_id: UUID | None, days: float | None) -> dict:
+    from .bridge import DotsBridge
+    from .maintenance import Selection
+
+    bridge = DotsBridge(settings)
+    try:
+        if operation_id is not None:
+            result = await bridge.apply_management(operation_id)
+            return {"operation_id": str(operation_id), "result": result}
+        operation_id = uuid4()
+        cutoff = datetime.now(UTC) - timedelta(days=days if days is not None else 30)
+        counts = await bridge.preview_management(operation_id, Selection(before=cutoff))
+        return {"operation_id": str(operation_id), "before": cutoff.isoformat(), "preview": counts}
+    finally:
+        await bridge.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -186,6 +209,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ws_max_size=300 * 1024,
             )
             return 0
+        if args.command == "cleanup":
+            result = asyncio.run(_cleanup(settings, args.apply, args.days))
+            _print_json(result)
+            return int(result.get("result", {}).get("pending_files", 0) > 0)
         if args.command in {"prune", "revoke"}:
             _print_json(
                 asyncio.run(_maintenance(settings, args.command, getattr(args, "days", 30)))

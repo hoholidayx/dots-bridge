@@ -16,10 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .config import R2Settings
 from .errors import BridgeError, artifact_changed, artifact_not_found
-from .models import iso8601
+from .models import ARTIFACT_TTL_SECONDS, iso8601
 from .store import Store
 
-ARTIFACT_TTL_SECONDS = 600
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 OBJECT_CONTENT_TYPE = "application/octet-stream"
 OBJECT_DISPOSITION = "attachment"
@@ -100,6 +99,8 @@ class ObjectStorage(Protocol):
 
     async def head(self, artifact: dict) -> dict | None: ...
 
+    async def delete(self, artifact: dict) -> None: ...
+
 
 class R2Storage:
     def __init__(self, settings: R2Settings):
@@ -124,20 +125,27 @@ class R2Storage:
             ),
         )
 
-    def _sign(self, operation: str, artifact: dict, **params) -> str:
+    def _sign(
+        self, operation: str, artifact: dict, *, expires=ARTIFACT_TTL_SECONDS, **params
+    ) -> str:
         try:
             return self.client.generate_presigned_url(
                 operation,
                 Params={"Bucket": self.bucket, "Key": artifact["object_key"], **params},
-                ExpiresIn=ARTIFACT_TTL_SECONDS,
+                ExpiresIn=expires,
             )
         except (BotoCoreError, ClientError):
             raise _storage_unavailable() from None
 
     def upload_url(self, artifact: dict) -> str:
+        deadline = artifact.get("upload_until")
+        expires = ARTIFACT_TTL_SECONDS if deadline is None else int(deadline - time.time())
+        if expires < 1:
+            raise _storage_unavailable()
         return self._sign(
             "put_object",
             artifact,
+            expires=expires,
             ContentType=OBJECT_CONTENT_TYPE,
             ContentLength=artifact["size_bytes"],
             ContentMD5=artifact["content_md5"],
@@ -161,6 +169,17 @@ class R2Storage:
         except BotoCoreError:
             raise _storage_unavailable() from None
 
+    async def delete(self, artifact: dict) -> None:
+        try:
+            await asyncio.to_thread(
+                self.client.delete_object, Bucket=self.bucket, Key=artifact["object_key"]
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "NoSuchKey":
+                raise _storage_unavailable() from None
+        except BotoCoreError:
+            raise _storage_unavailable() from None
+
 
 class ArtifactService:
     def __init__(self, store: Store, owner: str, storage: ObjectStorage):
@@ -181,7 +200,7 @@ class ArtifactService:
         )
         if artifact["etag"] is not None:
             return {"artifact_id": artifact["id"], "status": "ready"}
-        expires_at = iso8601(int(time.time()) + ARTIFACT_TTL_SECONDS)
+        expires_at = iso8601(artifact["upload_until"])
         return {
             "artifact_id": artifact["id"],
             "status": "pending",

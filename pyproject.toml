@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dots-bridge"
-version = "0.7.0"
+version = "0.7.1"
 description = "Use OpenAI dots from your own apps: a bridge with a Python client and an OpenAI-compatible API."
 readme = "README.md"
 license = "MIT"

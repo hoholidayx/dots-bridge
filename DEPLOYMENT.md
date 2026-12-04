@@ -109,7 +109,7 @@ bucket = "<PRIVATE_R2_BUCKET>"
 
 本部署的 `service` 启动器从 `runtime/r2-credentials.json` 读取 `DOTS_BRIDGE_R2_ACCESS_KEY_ID` 和 `DOTS_BRIDGE_R2_SECRET_ACCESS_KEY`，并把 `HTTPS_PROXY` 指向 `http://127.0.0.1:17892`。凭据文件由 root 持有，权限为 `0600`。其他部署可通过进程环境提供这两个变量，并按网络条件配置 HTTPS 代理。
 
-图中的虚线表示附件数据流。Dot 和应用使用短期 URL 直接上传和下载。附件由操作者在 R2 手动清理。[附件协议](docs/reference.md#attachments-and-final-sends)
+图中的虚线表示附件数据流。Dot 和应用使用短期 URL 直接上传和下载。无引用附件可由 Bridge 的云端清理移除。[附件协议](docs/reference.md#attachments-and-final-sends)
 
 升级前暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。升级会迁移到 schema 6。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
 
@@ -249,10 +249,23 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 | 投递已 `accepted`，回复仍 `pending` | 按 `request_id` 查 Dot 的执行记录和 `send_to_app(kind="reply")` 调用。调用方超时后可继续查询原请求。 |
 | 附件下载失败 | 签名链接过期时重新获取下载授权。已确认 R2 原件丢失时，核对对象备份。 |
 
+## 清理云端记录
+
+Orca「Dots → 管理 → 云端服务」使用既有私有 Host MCP 连接预览和执行清理，服务重启沿用 VPS 的 SSH 和 `runtime/service restart`。配置 R2 时核对当前桶凭据可以删除 `artifacts/` 下的 Bridge 对象。
+
+将 [VPS 清理脚本](scripts/vps-cleanup.py) 安装为 `/root/workspace/dots-bridge/runtime/cleanup`，权限为 `0755`。脚本按现有服务账户运行 Bridge CLI，并加载同一份私有 R2 凭据。它可以在 Bridge 运行时使用。
+
+```sh
+/root/workspace/dots-bridge/runtime/cleanup --days 30
+/root/workspace/dots-bridge/runtime/cleanup --apply <operation_id>
+```
+
+先核对预览的请求、回执和 R2 原件数量。已有上传授权和仍被引用的文件会跳过。迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。`pending_files` 大于零时检查 R2 访问，再用同一编号执行。
+
 ## 备份与恢复
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
-- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。保留当前 SQLite，确保切换后的回执可继续读取。数据库需要还原时，先另外备份故障现场数据库。
+- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。升级到 Bridge 0.7.1 会把 SQLite 迁移到 schema 7。退回只支持 schema 6 的版本前先保全当前库，再使用升级前快照，核对快照之后产生的回执。
 - R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端备份宿主 token 和信任证书。
 
 ### 旧 Mac 数据恢复

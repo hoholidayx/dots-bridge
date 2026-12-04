@@ -601,6 +601,9 @@ dots-bridge prune --days 30
 ```
 
 This leaves receipts and consumer checkpoints intact. Monitor database size during long-running use.
+
+Use `dots-bridge cleanup` to preview removal of old terminal requests, receipts, and unreferenced R2 files. The default cutoff is 30 days ago. Use `--days` to change the retention period. Review the counts, then run `dots-bridge cleanup --apply <operation_id>`. Repeat the same ID to finish pending R2 deletions. [VPS cleanup launcher](DEPLOYMENT.md#清理云端记录)
+
 To revoke all OAuth credentials and subscriptions, use `dots-bridge revoke`.
 See [Storage, delivery, and operations](docs/reference.md#storage-delivery-and-operations) for delivery and retention details.
 

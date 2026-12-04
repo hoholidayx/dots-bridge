@@ -4,6 +4,7 @@ import hashlib
 import secrets
 from collections.abc import Awaitable
 from typing import Annotated, TypeVar
+from uuid import UUID
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -13,6 +14,7 @@ from pydantic import Field, field_validator
 from .artifacts import ArtifactUploadInput
 from .bridge import DotsBridge
 from .errors import BridgeError
+from .maintenance import Selection
 from .models import ArtifactId, HistoryQuery, MessageInput
 
 T = TypeVar("T")
@@ -117,5 +119,15 @@ def create_host_mcp(bridge: DotsBridge, token_digest: str) -> FastMCP:
     async def get_artifact_download(artifact_id: ArtifactId) -> dict:
         """Get a signed R2 download URL and metadata for a published attachment."""
         return await _call(bridge.get_artifact_download(artifact_id))
+
+    @mcp.tool(annotations=IDEMPOTENT_WRITE)
+    async def preview_management(operation_id: UUID, selection: Selection) -> dict:
+        """Preview and freeze explicit removal targets or all terminal data before a cutoff."""
+        return await _call(bridge.preview_management(operation_id, selection))
+
+    @mcp.tool(annotations={**IDEMPOTENT_WRITE, "destructiveHint": True})
+    async def apply_management(operation_id: UUID) -> dict:
+        """Apply a previewed removal. Repeat its ID to finish pending object deletions."""
+        return await _call(bridge.apply_management(operation_id))
 
     return mcp
