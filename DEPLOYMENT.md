@@ -8,12 +8,16 @@
 flowchart TB
     Host["Novia / Pi<br/>MCP 客户端"]
     NAS["NAS Nginx<br/>HTTPS :18766"]
+    Client["内网 OpenAI 客户端"]
+    R2["Cloudflare R2"]
     Cloudflare["Cloudflare WAF / Tunnel"]
     Dot["OpenAI Dot"]
     Callback["OpenAI Webhook 入口<br/>触发 Dot"]
 
     subgraph VPS["阿里云 Ubuntu VPS"]
         Tailscale["Tailscale Serve<br/>tailnet :18766"]
+        Images["Tailscale Serve<br/>tailnet :18767"]
+        Connector["OpenAI Connector<br/>127.0.0.1:8766"]
         Mihomo["Mihomo<br/>127.0.0.1:17892"]
 
         subgraph Bridge["dots-bridge · 127.0.0.1:8765"]
@@ -31,13 +35,20 @@ flowchart TB
             Worker <-->|"投递队列"| DB
         end
 
+        Images --> Connector
+        Connector -->|"回环 /api/*"| API
+        Connector -->|"签名上传与下载"| Mihomo
+        API -->|"查询对象"| Mihomo
         Tailscale --> API
         Tailscale --> HostMCP
         Worker -->|"SOCKS5"| Mihomo
     end
 
     Host -->|"Streamable HTTP · 专用 token"| NAS
-    NAS -->|"tailnet"| Tailscale
+    Client -->|"HTTPS /v1/*"| NAS
+    NAS -->|"/v1/*"| Images
+    NAS -->|"/health、/api/*、/host/mcp"| Tailscale
+    Mihomo -->|"HTTPS"| R2
     Dot -->|"公网 HTTPS"| Cloudflare
     Cloudflare -->|"/mcp 和 OAuth"| MCP
     Mihomo -->|"app.message.created"| Callback
@@ -47,7 +58,7 @@ flowchart TB
 - **公网入口**通过 Cloudflare 放行 `/health`、MCP 和 OAuth 路径。Bridge 向 OpenAI 回调地址投递签名 Webhook，Dot 再调用 MCP 工具写入进度、回复、推送或取消。
 - **附件**通过 Bridge 申请短期 URL，Mac 和 Dot 直接与 R2 传输字节。[附件链路](#启用-r2-附件)
 
-可选的 [OpenAI 兼容连接器](#openai-connector) 独立监听 `127.0.0.1:8766`。它使用 Bridge 私有 HTTP API。日常 Orca 工作台和宿主 MCP 可独立运行。
+[OpenAI 兼容连接器](#openai-connector) 已在 VPS 启用。内网客户端使用 `https://192.168.31.250:18766/v1`，NAS 沿用原有的客户端地址白名单。Orca 工作台和宿主 MCP 独立运行。
 
 ### VPS 目录
 
@@ -58,30 +69,31 @@ flowchart TB
 | `/root/workspace/cloudflared/` | Cloudflare 连接器、凭据文件、独立 DNS 配置、管理脚本和日志 |
 | `/root/workspace/mihomo/` | Mihomo、私有上游配置、运行数据、管理脚本和日志 |
 
-三个运行目录各自的 `service` 脚本支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
+三个运行目录的 `service` 和 Bridge 目录的 `openai-service` 脚本均支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
 
 ## Bridge 安装和更新
 
-**升级前核对运行包与源码。** 2026-12-15 巡检时，VPS 服务使用 `runtime/venv` 的 0.7.2，`source/` 仍停在 `e98ff0d`（0.7.0）。直接在这份旧检出上同步依赖会降级。先核对服务、已安装版本与目标提交，保留可回退的运行包，确认源码已切换至目标版本后再更新环境。
+**升级前核对运行包与源码。** 2026-12-15 已修复 VPS 源码落后运行包的问题。先将旧检出 `e98ff0d` 快进到 `6bdd998`，比对 0.7.2 的全部 Python 文件，再升级至 0.7.3。先核对服务、已安装版本与目标提交，保留可回退的运行包，确认源码已切换至目标版本后再更新环境。
 
 ```bash
 cd /root/workspace/dots-bridge
 runtime/service status
+runtime/openai-service status
 runtime/venv/bin/python -c 'from importlib.metadata import version; print(version("dots-bridge"))'
 git -C source status --short --branch
 git -C source rev-parse --short HEAD
 ```
 
-在新 VPS 上以管理员身份运行。先在当前终端设置 `BRIDGE_REPO_URL`。使用项目所支持的 Python 版本和 uv，生产环境按锁文件安装依赖。
+在新 VPS 上以管理员身份运行。先在当前终端设置 `BRIDGE_REPO_URL`。使用项目所支持的 Python 版本和 uv，生产环境按锁文件安装依赖。现有 VPS 使用 `runtime/bin/uv`，外网依赖下载走 Mihomo。在 Mac 使用项目的 `.venv/bin/python` 或 `uv run --locked`，不向系统 Python 安装包。
 
 ```bash
 git clone "$BRIDGE_REPO_URL" /root/workspace/dots-bridge/source
 cd /root/workspace/dots-bridge/source
-UV_PROJECT_ENVIRONMENT=/root/workspace/dots-bridge/runtime/venv \
+HTTPS_PROXY=http://127.0.0.1:17892 UV_PROJECT_ENVIRONMENT=/root/workspace/dots-bridge/runtime/venv \
   uv sync --locked --no-dev --no-editable --no-python-downloads --python /usr/bin/python3.12
 ```
 
-新部署使用 `dots-bridge init --config <CONFIG_PATH> --public-url https://<PUBLIC_MCP_HOST>` 初始化。迁移已有部署时使用备份的配置和数据库。更新代码时，先核对 Git 目标与工作树，再停止 Bridge、快进到发布提交、按锁文件同步依赖、检查运行账户可读取虚拟环境并启动。保持 `runtime/bridge.toml` 的私有权限。
+新部署使用 `dots-bridge init --config <CONFIG_PATH> --public-url https://<PUBLIC_MCP_HOST>` 初始化。迁移已有部署时使用备份的配置和数据库。升级时先核对 Git 目标与工作树。用 `uv venv --relocatable --python /usr/bin/python3.12` 在独立目录建候选环境，指定 `UV_PROJECT_ENVIRONMENT`，从目标提交按锁文件同步依赖并验证服务账户可读取。等待在途请求结束后先停连接器再停 Bridge。备份 SQLite、配置和原环境，快进源码后将候选环境切到 `runtime/venv`。先启动 Bridge 再启动连接器。保持 `runtime/bridge.toml` 的私有权限。
 
 ```toml
 public_base_url = "https://<PUBLIC_MCP_HOST>"
@@ -97,13 +109,21 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ### OpenAI 兼容连接器与图片接口
 
-**部署状态（2026-12-15）**　VPS 的 Bridge 仍为 0.7.2。0.7.3 的连接器在 Mac 进程内完成了[正式配置联调](docs/dots-image-and-orca-pi-plan.md#api-acceptance)，未部署常驻进程。图片功能沿用原生附件协议，无需迁移数据库或调整公网路由。
+**2026-12-15 已部署**　Bridge 与连接器共用 `runtime/venv` 的 0.7.3（应用提交 `4aeca65`），各自有独立的 PID、日志和管理命令。图片能力复用原生附件协议，未迁移数据库。常规 CLI 三个图片开关默认关闭，VPS [管理脚本](scripts/vps-openai-service.py)通过应用工厂显式开启 Chat 看图、生成和编辑。沿用 Chat REST/SSE、模型列表和已有的 Responses WebSocket。
 
-1. **配置**　在运行连接器的机器上安装新版代码和锁定依赖。CLI 读取 `--config` 指定的本地配置，使用 `api_key` 或环境覆盖值 `DOTS_BRIDGE_API_KEY` 验证调用方并访问 Bridge。宿主 MCP 令牌仅供 `/host/mcp` 使用。若从 Mac 连接 NAS，`--url` 填私网 HTTPS 根地址，确保 Python 同时信任 NAS 证书与 R2 的公网证书。
-2. **附件**　确认 [Bridge 已启用 R2](#启用-r2-附件)、目标订阅有效、Dot 可按顺序查看附件并回传 PNG。连接器直接访问 R2 的签名地址，需要独立的 HTTPS 出站通路。连接器主机无需持有 R2 密钥。
-3. **启用**　在独立的 `dots-bridge connector openai` 启动参数中按需加入 `--chat-images`、`--image-generations`、`--image-edits`，均默认关闭。图片上传请求最大 28 MiB，设置代理时为图片返回和等待留足空间与时间。默认等待 600 秒，Images 的等待时间包含结果下载。
-4. **检查**　确认本机 `GET /health` 返回 `service=dots-bridge-openai`。带 Bearer 调用 `GET /v1/models`，生成或编辑开启时才有 `dots-image`。用[客户端示例](examples/openai_images.py)分别验证所启用的路由。真实测试会发送消息并写入 R2，健康检查和模型列表不会。
-5. **排障与回退**　按[图片错误码](docs/reference.md#image-requests)定位失败阶段。用 `X-Dots-Request-ID` 在 Bridge 私网查询 `GET /api/messages/{request_id}`。先确认原请求，避免重新生图。撤掉相应的开关并重启连接器即可停用该功能，已提交任务仍可在 Bridge 查询。无需重启 VPS 上的 Bridge。
+```bash
+cd /root/workspace/dots-bridge
+# 首次安装或更新脚本时执行
+install -o root -g root -m 0755 source/scripts/vps-openai-service.py runtime/openai-service
+runtime/openai-service start
+runtime/openai-service status
+curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8766/health
+```
+
+- **进程与出口**　在 VPS 使用 `runtime/openai-service start|stop|restart|status`。脚本读取 `runtime/bridge.toml`，在独立会话中以 `dots-bridge` 账户运行。进程记录为 `runtime/run/openai-process.json`，日志为 `runtime/logs/openai.log`。连接器只通过回环访问原生 Bridge。R2 签名 PUT/GET 显式使用 Mihomo 的 `http://127.0.0.1:17892`。普通 CLI 的默认传输层不会自动沿用该代理。
+- **内网客户端**　信任 NAS 证书，以 `api_key` 作为 Bearer。宿主 MCP 使用独立的 `host.token`。可用 `GET /v1/models` 检查 `dots`、`dots-image`。NAS 的 `/health` 只检查主服务，连接器本机健康响应另有 `service=dots-bridge-openai`。
+- **验收**　见[正式测试记录](docs/dots-image-and-orca-pi-plan.md#api-acceptance)及[客户端示例](examples/openai_images.py)。图片请求体最多 28 MiB，等待默认 600 秒，Images 包含结果下载。真实调用会发送消息并写入 R2，健康检查与模型列表不会。
+- **恢复**　生成、编辑只返回一张 PNG 的 Base64。遇到 `502 image_missing` 或 504，先凭 `X-Dots-Request-ID` 到私网 Bridge 查询 `GET /api/messages/{request_id}`。断线后提交状态不明时复用原幂等键及载荷。[图片错误码](docs/reference.md#image-requests)
 
 ### 启用 R2 附件
 
@@ -117,6 +137,8 @@ flowchart LR
     Local <-->|"宿主 MCP 附件工具"| Grant
     Dot <-->|"MCP 附件工具"| Grant
     Grant -->|"经 Mihomo 查询对象"| R2
+    Connector["VPS Connector"] <-->|"回环 API"| Grant
+    Connector -.->|"经 Mihomo 签名 PUT / GET"| R2
     Local -.->|"预签名 PUT / GET"| R2
     Dot -.->|"预签名 PUT / GET"| R2
 ```
@@ -133,7 +155,7 @@ bucket = "<PRIVATE_R2_BUCKET>"
 
 图中的虚线表示附件数据流。Dot 和应用使用短期 URL 直接上传和下载。无引用附件可由 Bridge 的云端清理移除。[附件协议](docs/reference.md#attachments-and-final-sends)
 
-升级前暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。升级会迁移到 schema 6。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
+从 schema 5 首次升级到附件版时，暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。该次升级会迁移到 schema 6。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
 
 ## Cloudflare 公网入口
 
@@ -167,22 +189,29 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 
 ### 经 NAS 和 Tailscale
 
-1. 在 VPS 用 Tailscale Serve 将业务端口 `18766` 转到 Bridge 的 `127.0.0.1:8765`。在 tailnet 的访问策略里授权 NAS 访问该端口。
+1. NAS 宣告 `192.168.31.0/24`，使用 `tailscale0` 直连 VPS。VPS 上两个 Tailscale Serve 转发都限于 tailnet。授权 NAS 访问这两个端口，保留原有私网限制。
 
    ```sh
    tailscale serve --bg --tcp=18766 tcp://127.0.0.1:8765
+   tailscale serve --bg --tcp=18767 tcp://127.0.0.1:8766
    tailscale serve status
    ```
 
-2. 在 NAS 的专用 Nginx HTTPS 监听里增加精确路径 `/host/mcp`。保留 `/health` 和 `/api/*` 路由。换成部署的地址和证书，运行 `nginx -t` 后平滑重载。
+2. 在 NAS 的 `/etc/nginx/conf.d/dots-bridge.conf` 上按路径分流，`/v1/` 使用独立的超时、上传与流式设置。换成部署的地址和证书，运行 `nginx -t` 后平滑重载。
 
    ```nginx
+   map $http_upgrade $dots_bridge_connection {
+       default upgrade;
+       ''      '';
+   }
+
    server {
        listen <NAS_LAN_IP>:18766 ssl;
        server_name <NAS_LAN_IP>;
        ssl_certificate <NAS_TLS_CERT_PATH>;
        ssl_certificate_key <NAS_TLS_KEY_PATH>;
        ssl_protocols TLSv1.2 TLSv1.3;
+       access_log off;
        allow <APP_LAN_IP>;
        deny all;
 
@@ -201,6 +230,18 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
        location /api/ {
            proxy_pass http://<VPS_TAILSCALE_IP>:18766;
        }
+       location ^~ /v1/ {
+           client_max_body_size 28m;
+           proxy_request_buffering off;
+           proxy_buffering off;
+           proxy_next_upstream off;
+           proxy_read_timeout 1200s;
+           proxy_send_timeout 1200s;
+           proxy_set_header Host 127.0.0.1:8766;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection $dots_bridge_connection;
+           proxy_pass http://<VPS_TAILSCALE_IP>:18767;
+       }
        location / {
            return 404;
        }
@@ -208,7 +249,7 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
    ```
 
 3. 从可信管理通道取得 NAS 证书或签发 CA 证书。证书 SAN 应匹配客户端 URL 的 NAS 地址，TLS 私钥保留在 NAS。轮换时同步更新客户端的信任文件。
-4. 在 NAS HTTPS 入口验证无凭据的 `POST /host/mcp` 和 `GET /api/subscriptions` 返回 `401`，`/mcp` 返回 `404`。核对公网入口拦截 `/host/mcp`。
+4. 在 NAS HTTPS 入口验证无凭据的 `POST /host/mcp` 和 `GET /api/subscriptions` 返回 `401`，`/mcp` 返回 `404`。内网无凭据的 `GET /v1/models` 应返回 `401`，公网入口应拦截 `/host/mcp`、`/api/*` 和 `/v1/*`。
 
 ### Pi 接入
 
@@ -228,15 +269,15 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 }
 ```
 
-在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建 Novia 会话后用 `/mcp` 核对远端和八个工具。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建 Novia 会话后用 `/mcp` 核对远端和宿主工具列表（0.7.3 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
 
-Novia 使用 `novia-mcp` 和 `default` 补读并确认收件。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
+Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。Orca 工作台使用当前 profile 已登记的消费身份。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
-## VPS 独立回调代理
+## VPS 的 Mihomo 出口
 
 使用 Mihomo 官方 Linux 发行包并核对 SHA-256。将批准使用的上游节点配置放入 VPS 的 `mihomo/config.yaml`，权限为 `0640`，由管理员写入、Mihomo 服务账户读取。当前管理脚本读取 JSON 格式的 YAML 配置，使用以下监听和路由字段。
 
-- `mixed-port` 为 `17892`，供回调使用 SOCKS5，并供 R2 查询使用 HTTP 代理。
+- `mixed-port` 为 `17892`，供 Webhook 使用 SOCKS5，并为 Bridge、清理脚本和 Connector 的 R2 请求提供 HTTP 代理。
 - `allow-lan` 为 `false`，`bind-address` 为 `127.0.0.1`。
 - `mode` 为 `rule`，专用入口的最终 `MATCH` 规则指向已配置的上游节点。
 
@@ -249,15 +290,16 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 ```bash
 /root/workspace/mihomo/service start
 /root/workspace/dots-bridge/runtime/service start
+/root/workspace/dots-bridge/runtime/openai-service start
 /root/workspace/cloudflared/service start
 ```
 
-把命令末尾替换为 `status` 查看 PID、监听地址和日志位置，替换为 `restart` 重启对应组件。停止整套服务时按相反顺序执行 `stop`。
+当前由管理脚本独立运行，未为 Connector 新增开机自启。把命令末尾替换为 `status` 查看 PID、监听地址和日志位置，替换为 `restart` 重启对应组件。停止整套服务时按相反顺序执行 `stop`。
 
 部署或重启后的检查按层进行。
 
 1. 在 VPS 核对各服务的 `status`，执行 `tailscale serve status` 和 `curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8765/health`。检查 Cloudflare Tunnel 连接数和 Mihomo 的 SOCKS5 监听，经 SOCKS5 探测 OpenAI 回调主机的 HTTPS 连接和证书校验。
-2. 从 Mac 验证 NAS HTTPS 的 `/health` 与宿主 MCP 工具发现。公网 OAuth 发现端点应返回 `200`。公网 `/host/mcp`、`/api/subscriptions` 和含编码斜杠的 `/api%2Fsubscriptions` 都应由 Cloudflare 返回 `403`。[Pi 检查命令](#pi-接入)
+2. 从 Mac 验证 NAS HTTPS 的 `/health`、带应用密钥的 `/v1/models` 与宿主 MCP 工具发现。公网 OAuth 发现端点应返回 `200`。公网 `/host/mcp`、`/api/subscriptions`、`/v1/models` 和含编码斜杠的 `/api%2Fsubscriptions` 都应由 Cloudflare 返回 `403`。[Pi 检查命令](#pi-接入)
 3. 在 VPS 使用 `/root/workspace/dots-bridge/runtime/venv/bin/dots-bridge subscriptions --config /root/workspace/dots-bridge/runtime/bridge.toml` 核对目标 channel 的有效订阅。需要建立订阅时，由目标 Dot 订阅 `app.message.created`。[订阅说明](README.md#4-ask-dots-to-subscribe)
 4. 用宿主 MCP 提交有幂等键的测试请求，记录 `request_id` 并断开客户端。重连后核对进度、最终回复及历史页，再确认测试消费游标。启用附件时校验 R2 上传与下载文件的 SHA-256。
 
@@ -285,6 +327,13 @@ Orca「Dots → 管理 → 云端服务」使用既有私有 Host MCP 连接预�
 先核对预览的请求、回执和 R2 原件数量。已有上传授权和仍被引用的文件会跳过。迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。`pending_files` 大于零时检查 R2 访问，再用同一编号执行。
 
 ## 备份与恢复
+
+### 0.7.3 回退
+
+1. 若只需撤回连接器，先移除 NAS 上增加的 `/v1/` 与专用 `map`，核对后 `nginx -t && nginx -s reload`。部署前快照在 `/etc/nginx/dots-bridge/dots-bridge.conf.before-v1-4aeca65`，恢复前检查后续差异。VPS 执行 `tailscale serve --tcp=18767 off` 和 `runtime/openai-service stop`，保留原生 `18766` 转发。
+2. 若需回退主服务，先确认无在途请求，在 VPS 项目目录运行 `runtime/service stop`。保存当前数据库、配置和环境。将 `runtime/releases/bridge-0.7.3-4aeca65-20261215/venv-0.7.2` 移回空出的 `runtime/venv`，将干净的源码切换到 `6bdd998`，运行 `runtime/service start` 并复核版本和私网通道。此升级没有 schema 变更，优先保留最新数据库。快照 `bridge-before-upgrade.sqlite3` 仅供故障恢复，切勿直接覆盖升级后收到的消息。
+
+### 常规备份
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
 - VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。升级到 Bridge 0.7.1 会把 SQLite 迁移到 schema 7。退回只支持 schema 6 的版本前先保全当前库，再使用升级前快照，核对快照之后产生的回执。
