@@ -432,7 +432,7 @@ See [examples/embedded.py](../examples/embedded.py) for an implementation.
 - **Designed for a single owner.** The bridge does not provide multitenancy or identity management for a public service.
 - Configuration uses TOML. SQLite stores subscriptions, requests, delivery status, progress, final replies, push messages, consumer positions, and OAuth state.
   OAuth access tokens last one hour; refresh tokens last 30 days. Connections survive server restarts.
-- Existing dots-bridge schemas 1–5 automatically migrate to schema 6 in a single transaction on the next bridge startup.
+- Existing dots-bridge schemas 1–6 automatically migrate to schema 7 in a single transaction on the next bridge startup. 0.7.5 reuses schema 7. Unknown versions are rejected.
   Stored received-message IDs, sequences, and consumer positions are preserved. The connector does not access the database directly.
 - Webhook callback URLs and secrets are encrypted with Fernet. The whole database, including message text, replies, and metadata, is not encrypted.
   Store the database, configuration, and backups where only the owner can read them.

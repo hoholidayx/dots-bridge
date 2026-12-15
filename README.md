@@ -654,7 +654,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.7.4-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.7.5-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

@@ -24,6 +24,74 @@ class RemovableObjects(LocalObjects):
         self.objects.pop(artifact["object_key"], None)
 
 
+async def test_schema_six_upgrade_protects_existing_uploads_and_survives_restart(tmp_path):
+    async with running_app(tmp_path, artifact_storage=RemovableObjects()) as (_, _, bridge, _):
+        push = await bridge.send_to_app("note", kind="push", idempotency_key="push")
+        await bridge.acknowledge_received("reader", push["sequence"])
+        grant = await bridge.request_artifact_upload(upload_fields("existing", "a.txt", b"test"))
+
+        def emulate_six(db):
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DROP INDEX artifacts_deleting")
+            for column in ("created_at", "upload_until", "deleting_by", "delete_attempts"):
+                db.execute(f"ALTER TABLE artifacts DROP COLUMN {column}")
+            db.execute("ALTER TABLE messages DROP COLUMN reply_fingerprint")
+            for table in (
+                "removed_requests",
+                "removed_receipts",
+                "removed_artifacts",
+                "maintenance_operations",
+            ):
+                db.execute(f"DROP TABLE {table}")
+            db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"6",))
+
+        await bridge.store.run(emulate_six)
+        started = time.time()
+        deadlines = []
+        for _ in range(2):
+            store = Store(bridge.store.path, bridge.settings.storage_key)
+            await store.initialize()
+            assert await store.list_received() == [push]
+            assert await store.get_consumer_cursor("reader") == push["sequence"]
+            assert (
+                await store.run(
+                    lambda db: db.execute(
+                        "SELECT value FROM bridge_meta WHERE key='schema'"
+                    ).fetchone()[0]
+                )
+                == b"7"
+            )
+            row = await store.run(
+                lambda db: db.execute(
+                    "SELECT * FROM artifacts WHERE id=?", (grant["artifact_id"],)
+                ).fetchone()
+            )
+            assert started <= row["created_at"] < row["upload_until"]
+            assert row["deleting_by"] is None and row["delete_attempts"] == 0
+            deadlines.append(row["upload_until"])
+        assert deadlines[0] == deadlines[1]
+
+
+async def test_unsupported_schema_version_is_rejected_without_rewriting_it(tmp_path):
+    async with running_app(tmp_path) as (_, _, bridge, _):
+        await bridge.initialize()
+        await bridge.store.run(
+            lambda db: db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"99",))
+        )
+        store = Store(bridge.store.path, bridge.settings.storage_key)
+        with pytest.raises(BridgeError) as exc:
+            await store.initialize()
+        assert exc.value.code == "storage_version"
+        assert (
+            await store.run(
+                lambda db: db.execute(
+                    "SELECT value FROM bridge_meta WHERE key='schema'"
+                ).fetchone()[0]
+            )
+            == b"99"
+        )
+
+
 async def test_host_removes_a_receipt_while_its_ack_and_request_remain_valid(tmp_path):
     async with running_app(tmp_path, host_mcp=True) as (http, _, bridge, _):
         token = (await login(http))["access_token"]
