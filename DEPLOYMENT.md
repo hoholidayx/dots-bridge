@@ -291,6 +291,8 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 
 ## 启停与验收
 
+**Pi 压缩兼容改动已离线验证，尚未上线。** 部署中的 0.7.4 没有摘要拦截。发布包含改动的源码前，在开发环境运行 `python -m pytest -q tests/test_openai_connector.py -k pi_compaction`，检查鉴权、REST、SSE、请求大小、误匹配和模拟 Dot 零调用。无插件时，Pi 1.8 摘要请求仍经过代理和 Connector，识别成功后直接返回空内容，上限 4 MiB。普通文本和 WebSocket 仍为 300 KiB。若要求历史不离开 Mac，应使用已接管的 pi-dots 本地压缩。回退到旧 Connector 后不可依赖服务端拦截。
+
 在 VPS 上依次启动各服务。
 
 ```bash

@@ -45,12 +45,14 @@ from ._openai_protocol import (
     ResponseEventStream,
     chat_chunks,
     chat_completion,
+    is_pi_summary,
     latest_chat_text,
     latest_response_text,
 )
 from ._websocket_push import WebSocketPushSession
 
 MAX_REQUEST_BYTES = 300 * 1024
+MAX_PI_SUMMARY_BYTES = 4 * 1024 * 1024
 MAX_QUEUED_RESPONSES = 16
 HEARTBEAT_SECONDS = 15.0
 logger = logging.getLogger(__name__)
@@ -125,17 +127,44 @@ async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> dict[s
         body.extend(chunk)
     if len(body) <= MAX_REQUEST_BYTES:
         return _parse_json(body)
-    payload = await to_thread.run_sync(_parse_json, body, limit)
+    try:
+        payload = await to_thread.run_sync(_parse_json, body, limit)
+    except ProtocolError:
+        raise ProtocolError("Request body too large.", status_code=413) from None
+    if len(body) <= MAX_PI_SUMMARY_BYTES and is_pi_summary(payload):
+        return payload
     # The larger Chat budget is for inline images, including those in ignored history.
     messages = payload.get("messages")
-    if not isinstance(messages, list) or not any(
-        has_inline_image(part)
-        for message in messages
-        if isinstance(message, dict) and isinstance(message.get("content"), list)
-        for part in message["content"]
+    if (
+        limit != IMAGE_BODY_BYTES
+        or not isinstance(messages, list)
+        or not any(
+            has_inline_image(part)
+            for message in messages
+            if isinstance(message, dict) and isinstance(message.get("content"), list)
+            for part in message["content"]
+        )
     ):
         raise ProtocolError("Text request exceeds 300 KiB.", status_code=413)
     return payload
+
+
+def _empty_checkpoint(model: str, stream: bool, include_usage: bool):
+    completion_id = "chatcmpl-" + uuid.uuid4().hex
+    created = int(time.time())
+    if not stream:
+        return JSONResponse(
+            chat_completion("", completion_id=completion_id, created=created, model=model)
+        )
+    chunks = chat_chunks("", completion_id=completion_id, created=created, model=model)
+    if include_usage:
+        chunks.append({**chunks[0], "choices": [], "usage": None})
+    body = "".join("data: " + _json(chunk) + "\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+    return StreamingResponse(
+        iter([body]),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _chat_reply(text: str, artifacts: list[str], request_id: str) -> str:
@@ -402,7 +431,9 @@ def create_openai_connector(
             await _cancel(task)
 
     async def prepare_chat(request: Request):
-        payload = await _read_json(request, IMAGE_BODY_BYTES if chat_images else MAX_REQUEST_BYTES)
+        payload = await _read_json(
+            request, IMAGE_BODY_BYTES if chat_images else MAX_PI_SUMMARY_BYTES
+        )
         _options(payload)
         requested_model = _model(payload, model)
         if requested_model == IMAGE_MODEL:
@@ -413,6 +444,10 @@ def create_openai_connector(
         options = payload.get("stream_options")
         if options is not None and not isinstance(options, dict):
             raise ProtocolError("stream_options must be an object.", param="stream_options")
+        if is_pi_summary(payload):
+            # An empty checkpoint lets Pi retain its own configured tail. No
+            # conversation, attachment, idempotency key or receipt reaches Dot.
+            return None, requested_model, stream, bool(options and options.get("include_usage")), []
         parts = []
         text = latest_chat_text(payload, images=parts if chat_images else None)
         images = await to_thread.run_sync(decode_chat_images, parts) if parts else []
@@ -492,6 +527,8 @@ def create_openai_connector(
                 text, requested_model, stream, include_usage, references = await prepare_chat(
                     request
                 )
+                if text is None:
+                    return _empty_checkpoint(requested_model, stream, include_usage)
                 key, input_ids = await upload(references, key)
                 del references
             if stream:

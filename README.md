@@ -350,6 +350,8 @@ Authenticate with `api_key` from `bridge.toml`.
 Conversation context stays with dots. `previous_response_id` is optional and ignored.
 Chat and WebSocket return text. System/developer messages and generation settings are not forwarded.
 Chat REST and SSE ignore client tool declarations, selection options and tool results. Clients can leave tools enabled. Any text embedded in the latest user message stays intact.
+
+Pi 1.8 sends a separate request to summarize a conversation. For the [recognized summary format](docs/reference.md), Chat returns an empty assistant completion without contacting the dot. The connector still receives the transcript. To keep it on the client, use pi-dots to handle compaction inside Pi.
 See the [protocol reference](docs/reference.md#openai-compatible-protocol) for the compatibility scope.
 
 #### Optional images

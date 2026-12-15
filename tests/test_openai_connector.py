@@ -666,3 +666,64 @@ def test_websocket_queue_is_bounded_without_enqueuing_rejected_messages_upstream
         "pending",
         *(f"queued-{index}" for index in range(16)),
     ]
+
+
+PI_SYSTEM = (
+    "You are a context summarization assistant. Your task is to read a conversation "
+    "between a user and an AI assistant, then produce a structured summary following "
+    "the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond "
+    "to any questions in the conversation. ONLY output the structured summary."
+)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("chat_images", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+async def test_pi_compaction_is_an_empty_local_completion(stream, chat_images, split):
+    history = "private-history" * 24000
+    text = (
+        f"# Conversation\n{history}\n\n# Instructions\nSummarize this turn."
+        if split
+        else f"<conversation>\n{history}\n</conversation>\n\nCreate a checkpoint."
+    )
+    payload = chat_payload(
+        [{"type": "text", "text": text}], stream=stream, stream_options={"include_usage": True}
+    )
+    payload["messages"].insert(0, {"role": "system", "content": PI_SYSTEM})
+    async with http_connector(chat_images=chat_images) as (http, _, upstream):
+        response = await http.post("/v1/chat/completions", json=payload)
+        assert response.status_code == 200
+        assert "x-dots-request-id" not in response.headers
+        assert "private-history" not in response.text
+        if stream:
+            lines = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
+            assert lines.pop() == "[DONE]"
+            chunks = [json.loads(line) for line in lines]
+            assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
+            assert chunks[1]["choices"][0]["delta"]["content"] == ""
+            assert chunks[2]["choices"][0]["finish_reason"] == "stop"
+            assert chunks[-1]["choices"] == [] and chunks[-1]["usage"] is None
+        else:
+            assert response.json()["choices"][0]["message"] == {"role": "assistant", "content": ""}
+        assert upstream.requests == []
+
+
+async def test_pi_compaction_match_requires_the_dedicated_system_and_conversation_shape():
+    text = "<conversation>\nuser literal\n</conversation>\n\nsummary"
+    async with http_connector() as (http, _, upstream):
+        for system, user in [("ordinary", text), (PI_SYSTEM, "ordinary")]:
+            payload = chat_payload(user)
+            payload["messages"].insert(0, {"role": "system", "content": system})
+            response = await http.post("/v1/chat/completions", json=payload)
+            assert response.status_code == 200
+        assert [row["text"] for row in upstream.sent] == [text, "ordinary"]
+        payload = chat_payload(text)
+        payload["messages"].insert(0, {"role": "system", "content": PI_SYSTEM})
+        assert (
+            await http.post(
+                "/v1/chat/completions", json=payload, headers={"Authorization": "Bearer wrong"}
+            )
+        ).status_code == 401
+        payload["messages"][1]["content"] = text + "x" * (4 * 1024 * 1024)
+        assert (await http.post("/v1/chat/completions", json=payload)).status_code == 413
+        assert len(upstream.sent) == 2

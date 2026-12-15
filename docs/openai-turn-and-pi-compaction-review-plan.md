@@ -1,0 +1,91 @@
+# OpenAI Connector 轮次与 Pi 压缩修复计划
+
+2026-12-15 独立复核。基线为 `dce0b07` 加工作区 8 个未提交文件。下文 Bridge 路径及行号均指此次快照。Pi 指本机 `pi/pi` 的 `046b6e9d5`（1.8.0），Pi 核心相对路径从 `packages/coding-agent/src/core/` 起算。pi-dots 指相邻仓库 `pi/pi_extensions/pi-dots` 的工作区，含未提交 PI-0 改动。本文只记录证据和后续计划。
+
+**发布建议**　先修复旧轮重发，再决定截断策略。不要把当前的 Pi 文本识别和默认空回复直接发布为通用保护。按 [DEPLOYMENT.md](../DEPLOYMENT.md) 第 112、294 行，已部署的 0.7.4 支持忽略 Chat 工具声明，尚无这次摘要拦截。本次未访问正式服务。
+
+## 一、逐条复核
+
+| 原结论 | 判定 | 证据及影响范围 |
+| --- | --- | --- |
+| P1-1 续轮重复投递 | **成立** | `src/dots_bridge/connectors/_openai_protocol.py:97–128` 从尾部找 user，允许跳过后续项。`openai.py:451–453,524–536,838–859` 可据此上传旧图或重新入队。离线验证了 Chat 的 tool、assistant.tool_calls、普通 assistant 结尾，以及 WS 的 function_call_output 结尾。触发条件是请求仍包含旧 user 且通过选项校验。只有工具输出、没有任何 user 会被拒绝。WS 带非空 tools 也会在 209–215 行先报错。无键或换键有重复风险，HTTP 同键同载荷可由 Bridge 复用，见 `bridge.py:376–392,455–456`。不能据此认定远端必然重复执行。 |
+| P1-2 摘要识别与空回复 | **部分成立，泄漏风险按 P1 修** | `_openai_protocol.py:451–492` 限定双消息、system/developer 精确文本和包装形状。`openai.py:134–135,433–450,530–531` 在普通 Chat 共享这条特例。短摘要漂移可外发，完全同形的普通请求也会被吞掉。**“≤300 KiB 都会发出”不成立**。漏判后还要过 `_openai_protocol.py:52–94` 的非空、16,000 码点和内容校验。普通纯文本超过 300 KiB 返回 413，含内联图时另有预算。空摘要确会影响有效上下文，且插件路径也主动采用了这个策略。它是当前设计的取舍，不能视作保留全部上下文。 |
+| P2-1 错误码与解析开销 | **部分成立** | `openai.py:111–149,433–436` 把超过 300 KiB 的解析错误统一改报 413。对在适用预算内的坏 JSON 会掩盖 400，但已超硬上限时提前 413 合理。`_image_inputs.py:25,39–61` 在 Content-Length 和流式累计两处拦截超限，超上限请求不必读完。无图模式由 300 KiB 扩大到 4 MiB，未单设大包并发限制。开图模式的 28 MiB 解析在 HEAD 已存在，且 `openai.py:363,526` 有两槽信号量。资源增幅需压测，不能断言本次新增了全部开销。 |
+| P2-2 存储副本与保留 | **部分成立** | `store.py:28–32,54–63` 与 `bridge.py:409–444` 保留请求、事件、元数据及回执，正文可能同时在多个字段出现。正常情况下不会复制未选中的历史，也不会把 SQLite 当成 Dot 的模型上下文重放。R2 保存已上传附件，不能据此推断 R2 静态加密配置。`docs/reference.md:400–406,420–424` 已写明单 owner、数据库未整体加密和 prune 的局限。`store.py:1003–1004,1055–1063` 的投递过期与删除分开。仓库有 `cli.py:95–100,157,221` 和 `scripts/vps-cleanup.py:13` 手工入口，未发现内置自动清理策略，无法凭仓库排除外部定时作业。 |
+| P2-3 会话关联与隔离 | **部分成立** | `openai.py:395–409` 传固定路由和 connector、protocol、model，未传客户端会话键。`tests/test_openai_connector.py:187–225,504–544` 验证忽略 previous_response_id、固定路由。`bridge.py:409–424` 每个新请求有独立 request_id、eventId，回复可按请求关联。缺的是跨轮会话标识，不等于所有任务共用一个 ID，也没有证据断言 Dot 内部一定串话。 |
+| P3 schema | **成立** | `docs/reference.md:403` 仍写 1–5 → 6。`store.py:159–175,257–263` 在事务中接受版本 1–7，最终写入 7。 |
+| P3 版本 | **不成立，作为发布检查保留** | `pyproject.toml:7` 和 `src/dots_bridge/__init__.py:10` 均为 0.7.4，彼此一致。工作区存在未发布改动本身不构成版本错误。不能把本次新行为打成同名 0.7.4 制品或写成已上线。 |
+
+另有一处兼容风险。原审查指出的 `tests/test_openai_connector.py:241–262` 确实以 user 收尾，但 `tests/test_openai_protocol.py:22–35,56–71` 明确允许 user 后接 developer、assistant。改为严格末项校验需要更新这些预期，并在发布说明列出行为变化。`docs/reference.md:47–51` 目前描述的是选择最后一条 user，仅凭重复的 user 结尾仍无法判断客户端是否有意再次发送。
+
+## 二、离线证据与复现方法
+
+使用项目虚拟环境执行 `.venv/bin/python -B -m pytest -q -p no:cacheprovider`，761 项通过。`.venv/bin/ruff check --no-cache src tests` 通过。以下是额外的内存探针，不属于这 761 项。使用 `tests/test_openai_connector.py:25–161` 的 MockTransport、ASGI 客户端和 FakeBridge，不接触正式 Dot、消息库或 R2。
+
+| 输入或步骤 | 当前工作区实测 |
+| --- | --- |
+| Chat 先放 user=old，分别以 tool、带 tool_calls 的 assistant、普通 assistant 收尾 | 三个独立请求均 200，各向假上游提交一次 old |
+| WS response.create 的 input 为旧 user 加 function_call_output | 空 tools 得到 response.completed 并提交旧正文一次。改为非空 tools 得到 error，无新增提交 |
+| Pi 1.8 默认摘要请求，分别原样、system 末尾加一个空格、前置额外 developer 消息 | 原样 5/5 返回 200 且零提交。两种偏移各 5/5 返回 200 且各提交一次含合成历史的正文。偏移再加自拟 X-Dots-Purpose 也不改变现状 |
+| 包装正确但 system 偏移，user 文本 16,034 码点 | 400，零提交。短正文同样偏移可被提交 |
+| 精确摘要用尾部 JSON 空白补至 307,200、307,201、4,194,304、4,194,305 字节 | 开图及关图两组均依次为 200、200、200、413，全部零提交。相同预算的短正文偏移样本为 200、413、413、413，只有第一项被提交 |
+| 未闭合左花括号加空白至上述四种长度 | 开图及关图两组均为 400、413、413、413。第二项虽在 4 MiB 以内，解析错误也被改写 |
+
+**Pi 样本来源。** 在 Node 进程内禁用网络连接、替换 fetch，使用虚构模型 `openai-completions`、假密钥和单条合成 user。调用 Pi 构建产物的 `generateSummary`（首次、更新）、`compact`（拆轮包含历史及前缀两次调用）、`generateBranchSummary`，捕获序列化的 5 个 JSON 请求体，回放到上述 ASGI 客户端。未抓取真实会话或通过外部代理。给 Pi 返回空文本、正常 stop 的模拟 SSE 后，首次及更新结果均为空，拆轮仍有拼接标题，分支仍有前言。用 Pi 的 `buildContextEntries` 输入 a → b → 空摘要 c，保留点 b，结果仅为 c、b。以上验证了生成、匹配和投影，未运行完整 Orca 切模型流程。
+
+## 三、压缩标识与阈值的取舍
+
+**首选让 pi-dots 在本机处理已知的压缩事件。** 识别发生在有事件类型的地方，无需先把完整历史传给 Connector。若将来明确要远程处理，只对该次请求显式标识用途。大小限制独立执行。
+
+| 方案 | 代码依据与结论 |
+| --- | --- |
+| 本地压缩 hook | Pi `extensions/types.ts:815–822,1541–1559` 提供触发原因、重试状态、取消或自定义结果，没有按次追加请求头的返回字段。`agent-session.ts:2941–2964,3015–3073,3343–3398,4255–4307` 显示接管成功会跳过默认摘要。pi-dots 工作区 `src/pi/routing.ts:176–208` 已对匹配路由返回空摘要并取消需要摘要的分支切换，`src/pi/provider.ts:27–31` 仍为 PI-0 不外发实现。不能把“新增 hook”列成从零开始的修复。需验证真实加载、模型匹配与异常路径。 |
+| 专用 header | **可传递，单靠它不能可靠证明来源。** Pi `sdk.ts:340–357,412–424` 组装 transformHeaders，`packages/ai/src/models.ts:914–917` 应用它。`before_provider_headers` 事件只带 headers，`before_provider_request` 只带 payload（`extensions/types.ts:927–941`）。普通调用、摘要及其他直接请求无法仅靠这两个事件区分。全局“下一请求是压缩”的标志会被并发、取消、拆轮、预热或重试误用。模型静态 headers 也会标记普通聊天。 |
+| metadata 或自定义 JSON 字段 | 若插件自建请求可以携带，但在解析请求体前无法据此选择读取预算。SDK、代理和兼容端可能丢弃或拒绝扩展字段。`openai.py:402–409` 不会把任意客户端 metadata 传给 Dot。Pi `compaction/compaction.ts:597–639` 直接调 streamFn 或 completeSimple，未设置普通循环的 onPayload。对照 `packages/agent/src/agent.ts:244–246,482` 和 `packages/ai/src/api/openai-completions.ts:288`，不能假设常规 payload hook 必然覆盖摘要。 |
+| 按最大字符数识别 | **否决作为分类器。** 短摘要和正常聊天重叠。超长真实提问不能被当成压缩并返回假成功。16,000 是所选正文的 Unicode 码点上限，300 KiB、4 MiB、28 MiB 是序列化请求体的字节上限。中文、转义、历史及 Base64 都会改变比值。仅将这些限制用于校验、拒绝和资源控制。 |
+| 无插件精确匹配 | 仅适合明确启用的旧版本兼容探测，不能用作隐私保证。格式相同的正常引用和真实摘要可能完全同形。格式变化可漏判。若要求保证零历史外发，应启用经验证的本地入口，或停用该 Pi 到通用 Connector 的路由。仅靠负向摘要标记，标记丢失后仍可能落入聊天。 |
+
+**空回复需要单独决策。** Pi `compaction/compaction.ts:587–595,721–754,982–1047` 接受正常 stop 的空文本，并可能附加文件列表。`session-manager.ts:470–510` 按 firstKeptEntryId 投影，旧 JSONL 可保留，切回其他模型不会自动恢复旧前缀。pi-dots 的 `tests/compaction.integration.ts:8–72` 已断言这一取舍。建议保留当前明确选择的 Dots 本地截断模式并在启用时说明影响。需要保留前文语义的用户应取消本次压缩并提示切换至获准的常规模型处理，覆盖 overflow 不可无限重试。禁止静默把历史交给另一模型。分支摘要、拆轮和其他直接调用分别验证，不能把空回复当成无损操作。
+
+## 四、修复顺序与接口设计
+
+### P1-A 阻断非用户续轮
+
+1. 修改 `src/dots_bridge/connectors/_openai_protocol.py` 的两个 latest 函数。Chat 数组末项必须是有效 user。WS 字符串输入维持原样，数组末项必须是 user 且 type 缺省或为 message。空项、非对象、工具输出、assistant、developer、无效 user 都不能向前搜索。允许历史里有工具结果且最终为有效 user，继续忽略 Chat 顶层工具声明。保留现有 WS 工具选项限制。
+2. `openai.py` 经现有 ProtocolError 在上传、入队和 SSE 响应头之前返回 400，param 指向具体末项。WS 用现有 error 事件，保留连接和后续有效请求。不能给旧轮分配请求 ID。保持原生提交、取消、幂等和 FIFO 处理不变。严格校验不解决重复发送同一完整 user 的问题，重试仍须原键与原载荷。
+3. 修改 `tests/test_openai_protocol.py`、`tests/test_openai_connector.py`、`tests/test_openai_images.py`、`docs/reference.md` 与 README。发布前通知依赖尾部占位消息的客户端移除占位，禁止自动把工具结果改写成 user。
+
+### P1-B 隔离压缩路径
+
+1. 在 pi-dots 的 `src/pi/routing.ts`、`src/pi/provider.ts` 和 `tests/compaction.integration.ts` 验证路由已注册、身份已核实的用户轮才可进入未来原生发送路径。压缩、分支摘要、无绑定的 direct 请求、预热都不能获得发送权限。检查 hook 未加载、抛错或被其他扩展替换时是否回到默认模型调用。未能保证时禁用对应 Dots 路由。不要改 Pi 核心。
+2. 在 Bridge 的 `connectors/openai.py`、`_openai_protocol.py`、`cli.py`、`scripts/vps-openai-service.py` 区分通用模式和显式配置的 Pi 兼容模式。默认通用 Chat 不隐式吞掉同形请求，也不自动扩到 4 MiB。先完成 Pi 客户端迁移或隔离，再移除兜底。未经标识的通用 Chat 不承诺识别历史。部署脚本显式记录模式，诊断只记录模式、判定原因和计数。
+3. 如需保留无插件旧格式兼容，将规则移到独立模块，例如 `connectors/_pi_compat.py`。仅在明确启用的专用实例接受已验证格式，先鉴权和校验参数，再按策略空回复或拒绝。对近似但不完整格式返回 400。若需要同时接受未标识的普通 Chat，文档必须标注残余漏判风险，不能称为严格模式。
+4. **可选的受控协议**仅在确有远程调用需求时实施。让插件拥有实际请求构造点，在已鉴权的专用入口为每次调用设置 `X-Dots-Purpose: chat` 或 `compaction`。后者可只发最小控制载荷，无需发送历史。双方锁定版本和允许的载荷形状。缺失、重复、未知值或与内容冲突一律 400，禁止回落至通用路由。网关不得从不可信外部输入继承该标记。认证、调用者范围、用途和内容校验分开，测试代理剥离、伪造及普通聊天误标。该协议不是本地 hook 的前置要求。
+
+### P2-A 限额与错误映射
+
+- 在 `openai.py:_read_json` 与 `_image_inputs.py:bounded_body` 先按已鉴权入口选硬上限，校验 Content-Length 并逐块计数。普通无图 Chat 和 WS 保持 300 KiB，旧摘要兼容入口最多 4 MiB，开图 Chat 最多 28 MiB。相同入口需要检查 JSON 才能区分图片时保留外层大包上限，再判定内容预算。不能按请求自报的类型无条件扩大限额。
+- 超过适用硬上限立即 413。硬上限内 JSON 损坏、非对象或参数类型错误保留 400。有效 JSON 经分类后超子预算返回 413。正文超过 16,000 码点仍用 400。避免统一重写 ProtocolError。保留 401/403 优先级与现有错误封装。
+- 无图大包读取前设置独立并发预算，覆盖读入和解析直到释放缓冲区，限制排队与读超时，过载明确拒绝。开图路径先复用已有两槽限制，避免嵌套抢占。以分块、慢读、断线和并发压测确定容量。不得持有解析槽等待远端 Dot。
+
+### P2-B 数据与会话边界
+
+- 更新 `docs/reference.md`、`DEPLOYMENT.md` 及 Novia 运维仓库 `my_services/dots-bridge/README.md`。列清 SQLite、WAL、备份、R2 对象、代理日志各自存什么、谁可读、加密范围、保存期限、清理责任人与恢复窗口。先约定保留期限，再由运维预览 `cleanup --days`，核对在途、共享附件、授权期和待收件数据后按编号执行。审查 `maintenance.py`、`scripts/vps-cleanup.py`。不要把 prune、超时或 ACK 当成全量删除，不默认引入自动删除或定时服务。
+- 明确单 owner、固定订阅和单路由的默认范围。优先使用已存在的受控路由。后续确需关联时才在 `openai.py:enqueue` 增加可选的短、不透明、受限会话键，白名单写入现有 metadata，默认为缺省。不能直接转发任意 metadata、历史、密钥或 previous_response_id。由 Dot 端确认如何使用。会话键不提供鉴权或上下文隔离。检查同键跨会话冲突与指纹，旧请求恢复沿用原 metadata，禁止通过换键绕过冲突。
+
+### P3 发布和回退
+
+- 修正 `docs/reference.md:403`，用临时库验证 1–6 到 7、7 重启、未知版本拒绝及失败回滚。发布时统一 `pyproject.toml`、`src/dots_bridge/__init__.py`、锁文件、构建产物及部署记录，明确兼容开关和迁移顺序。此次修复无需为 Connector 新建数据库或迁移 schema。
+- 先在隔离实例回放，再小范围启用。发现历史外发、旧轮入队、假成功或异常资源增长，先停受影响的客户端路由，保留已提交请求的查询及取消语义。按原请求 ID 核对，禁止自动重派。必要时回退上个已验证制品和配置，保留最新数据库。0.7.4 仍有旧轮风险且不拦截摘要，回退后继续禁用有风险的入口。
+
+## 五、离线验收门槛
+
+| 测试组 | 必须通过 |
+| --- | --- |
+| 轮次与副作用 | REST、SSE、WS 分别覆盖末项非 user、空项、非法项、旧图和工具输出。被拒请求的上传、POST、回执均为 0。合法末轮、纯图、工具声明和历史工具结果后一条新 user 正常。WS 报错后下一轮可用。重叠请求、原键重试、断线恢复、取消与推送隔离通过 |
+| Pi 真实序列化 | 按第二节生成脱敏 fixture，放入 `tests/fixtures/pi-1.8/`，记录生成命令、Pi 版本和模型适配。测首次、更新、拆轮、分支、额外前缀、角色及部件变化、同形普通问答、标记丢失与冲突。严格路径不明来源零提交。兼容命中时按策略验证 REST、SSE stop、usage、[DONE]、无请求 ID、零上传、零 Dot 调用 |
+| Pi 会话 | 用临时 JSONL 验证手动、threshold、overflow、切树、重启、并发与取消。对 Qwen → Dots → Qwen 比较磁盘原始记录、截断边界、实际模型输入。明确选择截断时只保留预期尾部，取消时无新增压缩条目。本地接管时抓取 HTTP 请求数必须为 0，真实正文标记不能进入日志 |
+| 边界与负载 | 300 KiB、4 MiB、28 MiB 各测 −1、等值、+1，16,000 码点测同样边界。覆盖中文、转义、畸形 JSON、图片仅在历史、分块、无 Content-Length、中途断开及并发 1/2/4。记录 RSS、排队、线程与响应延迟。实际并行解析不超过配置，异常后槽位回收。结果按各入口预算验证 400/413，未授权大包不能进入 JSON 解析 |
+| 存储与路由 | 临时 SQLite 与假回调、假对象存储验证迁移、清理预览、引用保护、消费游标及不同会话同幂等键。请求 ID 逐项归属，无跨会话错配。若无会话键扩展，保持旧 metadata 完全一致 |
+
+实施后在隔离环境执行 README 的完整开发检查，包括 pytest、Ruff 检查与格式检查、构建，并核对 `uv lock --check`、安装后版本及启动选项。记录基线与新增用例差异。上述验收项尚待修复阶段执行，不以当前 761 项通过替代。

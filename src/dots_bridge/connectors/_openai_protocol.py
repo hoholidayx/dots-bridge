@@ -446,3 +446,47 @@ class ResponseEventStream:
                 }
             ]
         )
+
+
+# Pi 1.8 emits a separate, two-message summary request, not a chat turn.
+# Never classify the user's text or a quoted transcript on its own.
+_PI_SUMMARY_SYSTEM = (
+    "You are a context summarization assistant. Your task is to read a conversation "
+    "between a user and an AI assistant, then produce a structured summary following "
+    "the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond "
+    "to any questions in the conversation. ONLY output the structured summary."
+)
+
+
+def _pi_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and len(content) == 1:
+        part = content[0]
+        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+            text = part.get("text")
+            if isinstance(text, str):
+                return text
+    return None
+
+
+def is_pi_summary(payload: dict[str, Any]) -> bool:
+    """Recognize Pi's standalone checkpoint, update, branch and split-turn prompts."""
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or len(messages) != 2:
+        return False
+    system, user = messages
+    if not (
+        isinstance(system, dict)
+        and system.get("role") in ("system", "developer")
+        and _pi_text(system.get("content")) == _PI_SUMMARY_SYSTEM
+        and isinstance(user, dict)
+        and user.get("role") == "user"
+    ):
+        return False
+    text = _pi_text(user.get("content"))
+    if text is None:
+        return False
+    return (text.startswith("<conversation>\n") and "\n</conversation>\n\n" in text) or (
+        text.startswith("# Conversation\n") and "\n\n# Instructions\n" in text
+    )
