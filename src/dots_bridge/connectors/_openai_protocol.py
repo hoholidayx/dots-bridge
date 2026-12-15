@@ -1,6 +1,6 @@
 """Message selection and wire objects for the OpenAI-compatible connector.
 
-The bridge receives only the latest user message. It does not replay the
+The bridge receives only a final user message. It does not replay the
 caller's conversation history or forward the caller's system instructions.
 Streaming objects describe complete progress/final messages, not token generation.
 """
@@ -94,38 +94,37 @@ def _text(content: Any, param: str, *, images: list[tuple[str, Any]] | None = No
     return text
 
 
+def _final_user(items: Any, field: str) -> tuple[dict[str, Any], str]:
+    # A continuation (e.g. a tool result) is not a new turn. Searching
+    # backwards could execute a previous user request a second time.
+    if not isinstance(items, list) or not items:
+        raise ProtocolError(f"{field} must be a non-empty array.", param=field)
+    item = items[-1]
+    param = f"{field}[{len(items) - 1}]"
+    if not isinstance(item, dict) or item.get("role") != "user":
+        raise ProtocolError("The final item must be a user message.", param=param)
+    return item, param
+
+
 def latest_chat_text(
     payload: dict[str, Any], *, images: list[tuple[str, Any]] | None = None
 ) -> str:
-    """Extract the latest user text, optionally collecting its ordered image parts."""
+    """Extract the final user turn, optionally collecting its ordered image parts."""
     _request(payload)
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or not messages:
-        raise ProtocolError("messages must be a non-empty array.", param="messages")
-    for index in range(len(messages) - 1, -1, -1):
-        message = messages[index]
-        if isinstance(message, dict) and message.get("role") == "user":
-            return _text(message.get("content"), f"messages[{index}].content", images=images)
-    raise ProtocolError("messages must contain a user message.", param="messages")
+    message, param = _final_user(payload.get("messages"), "messages")
+    return _text(message.get("content"), f"{param}.content", images=images)
 
 
 def latest_response_text(payload: dict[str, Any]) -> str:
-    """Extract a string input or exactly the latest Responses user message."""
+    """Extract a string input or a final Responses user message."""
     _request(payload)
     inputs = payload.get("input")
     if isinstance(inputs, str):
         return _text(inputs, "input")
-    if not isinstance(inputs, list) or not inputs:
-        raise ProtocolError("input must be text or a non-empty message array.", param="input")
-    for index in range(len(inputs) - 1, -1, -1):
-        message = inputs[index]
-        if isinstance(message, dict) and message.get("role") == "user":
-            if message.get("type", "message") != "message":
-                raise ProtocolError(
-                    "The latest user input must be a message.", param=f"input[{index}].type"
-                )
-            return _text(message.get("content"), f"input[{index}].content")
-    raise ProtocolError("input must contain a user message.", param="input")
+    message, param = _final_user(inputs, "input")
+    if message.get("type", "message") != "message":
+        raise ProtocolError("The final user input must be a message.", param=f"{param}.type")
+    return _text(message.get("content"), f"{param}.content")
 
 
 def chat_completion(text: str, *, completion_id: str, created: int, model: str) -> dict[str, Any]:
@@ -446,47 +445,3 @@ class ResponseEventStream:
                 }
             ]
         )
-
-
-# Pi 1.8 emits a separate, two-message summary request, not a chat turn.
-# Never classify the user's text or a quoted transcript on its own.
-_PI_SUMMARY_SYSTEM = (
-    "You are a context summarization assistant. Your task is to read a conversation "
-    "between a user and an AI assistant, then produce a structured summary following "
-    "the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond "
-    "to any questions in the conversation. ONLY output the structured summary."
-)
-
-
-def _pi_text(content: Any) -> str | None:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list) and len(content) == 1:
-        part = content[0]
-        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-            text = part.get("text")
-            if isinstance(text, str):
-                return text
-    return None
-
-
-def is_pi_summary(payload: dict[str, Any]) -> bool:
-    """Recognize Pi's standalone checkpoint, update, branch and split-turn prompts."""
-    messages = payload.get("messages")
-    if not isinstance(messages, list) or len(messages) != 2:
-        return False
-    system, user = messages
-    if not (
-        isinstance(system, dict)
-        and system.get("role") in ("system", "developer")
-        and _pi_text(system.get("content")) == _PI_SUMMARY_SYSTEM
-        and isinstance(user, dict)
-        and user.get("role") == "user"
-    ):
-        return False
-    text = _pi_text(user.get("content"))
-    if text is None:
-        return False
-    return (text.startswith("<conversation>\n") and "\n</conversation>\n\n" in text) or (
-        text.startswith("# Conversation\n") and "\n\n# Instructions\n" in text
-    )

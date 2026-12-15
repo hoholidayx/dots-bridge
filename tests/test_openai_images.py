@@ -362,6 +362,18 @@ async def test_routes_are_independent_and_guarded():
             assert upstream.requests == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_chat_continuation_cannot_upload_an_earlier_user_image(stream):
+    async with http_connector(chat_images=True) as (api, _, upstream):
+        payload = chat(part(), stream=stream)
+        payload["messages"].append({"role": "tool", "content": "result"})
+        response = await api.post(CHAT, json=payload)
+        assert response.status_code == 400
+        assert response.json()["error"]["param"] == "messages[1]"
+        assert "x-dots-request-id" not in response.headers
+        assert not upstream.requests
+
+
 async def test_invalid_chat_rejected_before_any_upload(monkeypatch):
     animated = picture("red", save_all=True, append_images=[Image.new("RGB", (20, 12), "blue")])
     async with http_connector(chat_images=True, image_edits=True) as (api, _, upstream):

@@ -90,13 +90,13 @@ Orca 原生单聊 → Pi 扩展（对话或异步派单）→ Bridge /api/* → 
 
 本节只适用于通用客户端。在现有 Connector 内实现，保持模型别名 `dots` 与 Bearer 鉴权。普通文件和远程取图不在本轮。
 
-自 0.7.4 起，Chat REST 与 SSE 忽略客户端工具声明、工具选择和工具结果，只转发末条 user 的文本与按序图片，既不执行工具也不返回工具调用。若 Orca 已把交接说明写入这一条 user，Connector 会保留整条。原文核验与工具续轮拦截留给后续 Pi 插件在本机完成。[部署验证与回退](../DEPLOYMENT.md#openai-connector)
+自 0.7.4 起，Chat REST 与 SSE 忽略客户端工具声明、工具选择和历史工具结果，既不执行工具也不返回工具调用。线上 0.7.4 仍会向前查找 user。候选版要求数组末项是 user，拒绝工具续轮和助手占位，避免重复投递旧文字或旧图。若 Orca 已把交接说明写入这一条 user，Connector 会保留整条。原文核验和真实用户轮绑定仍由 Pi 插件在本机完成。[部署验证与回退](../DEPLOYMENT.md#openai-connector)
 
 ### 实现边界
 
 | 代码 | 已实现的行为 |
 | --- | --- |
-| [协议解析](../src/dots_bridge/connectors/_openai_protocol.py) | 只取末条 user。开启 Chat 图片输入时额外收集按序排列的图片块，WebSocket 仍只解析文本 |
+| [协议解析](../src/dots_bridge/connectors/_openai_protocol.py) | 只取数组末项且要求其为 user，WS 也接受字符串。开启 Chat 图片输入时额外收集按序排列的图片块，WebSocket 仍只解析文本 |
 | [Connector](../src/dots_bridge/connectors/openai.py) | 三个开关独立控制。先鉴权，按路由限制读取量。使用同一消息提交入口，按请求 ID 取回结果 |
 | [图片校验](../src/dots_bridge/connectors/_image_inputs.py) | 校验 data URL、multipart 文件、图片参数与预算。通过整批预检后才上传 |
 | [图片传输](../src/dots_bridge/connectors/_image_storage.py) | 通过[异步客户端](../src/dots_bridge/client.py)获取授权，用独立传输层访问签名 R2 地址，按原请求的最终回复筛选和验证单张 PNG |
@@ -140,7 +140,7 @@ with OpenAI(
     print(result.choices[0].message.content)
 ```
 
-1. 只解析最后一条 `role=user`。忽略历史图文、system、developer、assistant 和工具结果，不下载或上传旧图。末条无效时直接报错，禁止退回上一条。整个 HTTP 包仍受请求体上限约束。
+1. 要求 `messages` 末项为 `role=user` 并且只解析此项的输入。忽略历史图文、system、developer、assistant 和工具结果，不下载或上传旧图。末条无效时直接报错，禁止退回上一条。整个 HTTP 包仍受请求体上限约束。
 2. 保留字符串和文本块输入。图文数组按原顺序以换行连接文本块，图片按出现顺序编号。纯图传 `text=""`，不自动补提示词。空内容、只有空白文本、未知块或破损图片均拒绝。混排时 Bridge 分开存正文和附件，无法完整保留图文相对位置，建议正文明确写“第 1 张、第 2 张”。
 3. 首版支持 PNG、JPEG、静态 WebP 的 Base64 data URL。拒绝远程 HTTP(S)、本地路径、SVG、动画、格式伪装及非法 Base64。可接受 `detail` 的常见值 `auto/low/high`，只作为兼容字段，不承诺改变 Dot 的视觉精度。不得按调用方路径读文件。
 4. 普通请求只返回最终文本。流式请求沿用 Chat SSE 的 `dots_bridge.kind` 区分进度、最终回答和取消，正常结束发送 `[DONE]`。进度仍按整条消息送达。输出附件仍按[原生附件协议](reference.md#attachments-and-final-sends)用请求 ID 查询。纯附件回复须明确告知无可显示文字及取回方式，禁止伪造识图结果。
@@ -149,7 +149,7 @@ with OpenAI(
 
 **Bridge 现有限额**为正文 16,000 个 Unicode 码点、每条最多 4 个互异的附件 ID、单件最多 20 MiB。有附件必带消息幂等键。超限时整轮拒绝，不截断、不拆成多次提问。
 
-**首版预算**为 Chat 图片及编辑请求解码后总计 20 MiB、HTTP 包体 28 MiB、单图最多 2,500 万像素。20 MiB 原图经 Base64 编码约为 26.67 MiB，其余空间留给 JSON 和文本。四张图共用预算。部署时按[实测](#api-acceptance)预留内存，并对齐代理限额。普通纯文本仍按 300 KiB 验收，已识别的 Pi 1.8 专用摘要请求单独按 4 MiB 验收，WebSocket 的 300 KiB 上限保持原样。
+**首版预算**为 Chat 图片及编辑请求解码后总计 20 MiB、HTTP 包体 28 MiB、单图最多 2,500 万像素。20 MiB 原图经 Base64 编码约为 26.67 MiB，其余空间留给 JSON 和文本。四张图共用预算。部署时按[实测](#api-acceptance)预留内存，并对齐代理限额。普通纯文本仍按 300 KiB 验收，共享 Chat 默认拒绝已识别的 Pi 1.8 摘要，仅显式开启 [`--pi-compaction empty`](reference.md#pi-compaction) 的专用实例为此类请求保留 4 MiB，WebSocket 的 300 KiB 上限保持原样。
 
 - 仅对开启图片能力的 Chat 和编辑路由放宽读入上限。校验 Content-Length，并按实际分块累计字节，在超限时停止读取。`_read_json` 和 `_parse_json` 共享路由预算，保留全局 `MAX_REQUEST_BYTES`。
 - 解码前先核算各块长度及总预算，限制并发大请求。严格解码，核对声明 MIME、文件签名、尺寸、帧数和可解码性。图片校验放在受限工作线程，防止阻塞事件循环。上传校验过的同一份原始字节，不重编码。

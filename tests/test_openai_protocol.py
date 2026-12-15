@@ -25,9 +25,9 @@ def test_chat_selects_only_latest_user_and_ignores_history_and_generation_option
             {"role": "system", "content": "Do not forward me"},
             {"role": "user", "content": "A previous question"},
             {"role": "assistant", "content": "An old answer"},
-            {"role": "user", "content": "  最新の依頼\n  "},
             {"role": "developer", "content": {"ignored": True}},
             {"role": "assistant", "content": None},
+            {"role": "user", "content": "  最新の依頼\n  "},
         ],
         "temperature": 1.9,
         "max_tokens": 2,
@@ -62,12 +62,12 @@ def test_responses_accepts_string_or_latest_user_message_without_replaying_items
             {"type": "message", "role": "system", "content": "Ignore"},
             {"role": "user", "content": "Old"},
             {"type": "function_call_output", "call_id": "old", "output": "Ignore"},
-            {"type": "message", "role": "user", "content": "New"},
             {"role": "assistant", "content": "Ignore"},
+            {"type": "message", "role": "user", "content": "New"},
         ],
     }
     assert latest_response_text(payload) == "New"
-    payload["input"][3].pop("type")
+    payload["input"][-1].pop("type")
     assert latest_response_text(payload) == "New"
 
 
@@ -115,13 +115,36 @@ def test_invalid_latest_user_never_falls_back_to_earlier_message(reader, field, 
 @pytest.mark.parametrize(
     "reader,field", [(latest_chat_text, "messages"), (latest_response_text, "input")]
 )
-@pytest.mark.parametrize(
-    "value", [None, [], {}, 123, True, [{"role": "assistant", "content": "Hi"}]]
-)
+@pytest.mark.parametrize("value", [None, [], {}, 123, True])
 def test_missing_or_malformed_message_arrays_return_protocol_error(reader, field, value):
     with pytest.raises(ProtocolError) as failure:
         reader({field: value})
     assert failure.value.param == field
+
+
+@pytest.mark.parametrize(
+    "reader,field", [(latest_chat_text, "messages"), (latest_response_text, "input")]
+)
+@pytest.mark.parametrize(
+    "tail",
+    [
+        None,
+        "not a message",
+        {},
+        {"role": "assistant", "content": "reply"},
+        {"role": "assistant", "tool_calls": [{}]},
+        {"role": "tool", "content": "tool output"},
+        {"role": "function", "content": "function output"},
+        {"role": "developer", "content": "instructions"},
+        {"role": "system", "content": "instructions"},
+        {"type": "function_call_output", "output": "result"},
+    ],
+)
+def test_non_user_tail_cannot_replay_a_user_turn(reader, field, tail):
+    with pytest.raises(ProtocolError) as failure:
+        reader({field: [{"role": "user", "content": "old"}, tail]})
+    assert failure.value.param == f"{field}[1]"
+    assert failure.value.status_code == 400
 
 
 @pytest.mark.parametrize("reader", [latest_chat_text, latest_response_text])

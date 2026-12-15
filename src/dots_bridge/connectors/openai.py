@@ -15,7 +15,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager, nullcontext
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -45,14 +45,13 @@ from ._openai_protocol import (
     ResponseEventStream,
     chat_chunks,
     chat_completion,
-    is_pi_summary,
     latest_chat_text,
     latest_response_text,
 )
+from ._pi_compat import MAX_PI_SUMMARY_BYTES, is_pi_summary
 from ._websocket_push import WebSocketPushSession
 
 MAX_REQUEST_BYTES = 300 * 1024
-MAX_PI_SUMMARY_BYTES = 4 * 1024 * 1024
 MAX_QUEUED_RESPONSES = 16
 HEARTBEAT_SECONDS = 15.0
 logger = logging.getLogger(__name__)
@@ -121,21 +120,31 @@ def _parse_json(raw: str | bytes | bytearray, limit: int = MAX_REQUEST_BYTES) ->
     return result
 
 
-async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> dict[str, Any]:
+async def _read_body(request: Request, limit: int) -> bytearray:
     body = bytearray()
     async for chunk in bounded_body(request, limit):
         body.extend(chunk)
-    if len(body) <= MAX_REQUEST_BYTES:
-        return _parse_json(body)
-    try:
-        payload = await to_thread.run_sync(_parse_json, body, limit)
-    except ProtocolError:
-        raise ProtocolError("Request body too large.", status_code=413) from None
-    if len(body) <= MAX_PI_SUMMARY_BYTES and is_pi_summary(payload):
-        return payload
-    # The larger Chat budget is for inline images, including those in ignored history.
+    return body
+
+
+def _parse_chat(
+    body: bytearray, limit: int, allow_empty_checkpoint: bool
+) -> tuple[dict[str, Any], bool]:
+    payload = _parse_json(body, limit)
     messages = payload.get("messages")
-    if (
+    summary = is_pi_summary(messages)
+    if summary:
+        if len(body) > (MAX_PI_SUMMARY_BYTES if allow_empty_checkpoint else MAX_REQUEST_BYTES):
+            raise ProtocolError("Request body too large.", status_code=413)
+        if not allow_empty_checkpoint:
+            raise ProtocolError(
+                "Pi compaction is disabled. Handle compaction locally.",
+                param="messages",
+                code="pi_compaction_disabled",
+            )
+        return payload, True
+    # The larger Chat budget is for inline images, including those in ignored history.
+    if len(body) > MAX_REQUEST_BYTES and (
         limit != IMAGE_BODY_BYTES
         or not isinstance(messages, list)
         or not any(
@@ -146,7 +155,7 @@ async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> dict[s
         )
     ):
         raise ProtocolError("Text request exceeds 300 KiB.", status_code=413)
-    return payload
+    return payload, False
 
 
 def _empty_checkpoint(model: str, stream: bool, include_usage: bool):
@@ -332,6 +341,7 @@ def create_openai_connector(
     model: str = "dots",
     client: AsyncBridgeClient | None = None,
     chat_images: bool = False,
+    pi_compaction: Literal["reject", "empty"] = "reject",
     image_generations: bool = False,
     image_edits: bool = False,
     storage_transport: httpx.AsyncBaseTransport | None = None,
@@ -343,7 +353,15 @@ def create_openai_connector(
     ID. Opt-in WebSocket push uses a separate, explicitly acknowledged consumer.
     Image features are independently opt-in. A supplied storage transport
     remains caller-owned and receives only signed R2 requests.
+    Only opt into empty Pi checkpoints on a dedicated instance where the
+    caller accepts losing earlier context from the active conversation.
     """
+    if pi_compaction not in ("reject", "empty"):
+        raise ValueError("pi_compaction must be 'reject' or 'empty'")
+    allow_empty_checkpoint = pi_compaction == "empty"
+    chat_limit = MAX_PI_SUMMARY_BYTES if allow_empty_checkpoint else MAX_REQUEST_BYTES
+    if chat_images:
+        chat_limit = IMAGE_BODY_BYTES
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key must be a nonempty string")
     parsed_url = urlsplit(bridge_url)
@@ -358,9 +376,9 @@ def create_openai_connector(
         raise ValueError("dots-image is reserved for Images")
     bridge_client = client if client is not None else AsyncBridgeClient(bridge_url, api_key=api_key)
     push_consumers: set[str] = set()
-    # Bound peak memory during decoding/upload and result retrieval. Never
+    # Bound peak memory during large JSON parsing, uploads and result retrieval. Never
     # hold a slot while waiting for Dot: a later request can supersede this one.
-    image_slots = asyncio.Semaphore(2)
+    preparation_slots = asyncio.Semaphore(2)
     images_enabled = image_generations or image_edits
     storage = None
     if chat_images or images_enabled:
@@ -431,9 +449,14 @@ def create_openai_connector(
             await _cancel(task)
 
     async def prepare_chat(request: Request):
-        payload = await _read_json(
-            request, IMAGE_BODY_BYTES if chat_images else MAX_PI_SUMMARY_BYTES
-        )
+        body = await _read_body(request, chat_limit)
+        if len(body) > MAX_REQUEST_BYTES:
+            payload, summary = await to_thread.run_sync(
+                _parse_chat, body, chat_limit, allow_empty_checkpoint
+            )
+        else:
+            payload, summary = _parse_chat(body, chat_limit, allow_empty_checkpoint)
+        del body
         _options(payload)
         requested_model = _model(payload, model)
         if requested_model == IMAGE_MODEL:
@@ -444,7 +467,7 @@ def create_openai_connector(
         options = payload.get("stream_options")
         if options is not None and not isinstance(options, dict):
             raise ProtocolError("stream_options must be an object.", param="stream_options")
-        if is_pi_summary(payload):
+        if summary:
             # An empty checkpoint lets Pi retain its own configured tail. No
             # conversation, attachment, idempotency key or receipt reaches Dot.
             return None, requested_model, stream, bool(options and options.get("include_usage")), []
@@ -460,7 +483,7 @@ def create_openai_connector(
                 result = await bridge_client.wait_for_reply(request_id, timeout=reply_timeout)
                 if result.get("request_id") != request_id:
                     raise BridgeError("invalid_response", "Reply request ID mismatch.", 502)
-                async with image_slots:
+                async with preparation_slots:
                     encoded = await storage.result(result, input_ids)
                     response = await to_thread.run_sync(
                         JSONResponse, {"created": int(time.time()), "data": [{"b64_json": encoded}]}
@@ -480,12 +503,12 @@ def create_openai_connector(
             key = _idempotency_key(request)
             input_ids = []
             if edit:
-                async with image_slots:
+                async with preparation_slots:
                     prompt, references = await edit_input(request)
                     key, input_ids = await upload(references, key)
                     del references
             else:
-                prompt = image_prompt(await _read_json(request))
+                prompt = image_prompt(_parse_json(await _read_body(request, MAX_REQUEST_BYTES)))
             request_id = await enqueue(prompt, IMAGE_MODEL, protocol, key, input_ids)
             _log_lifecycle(
                 "request_accepted",
@@ -523,11 +546,17 @@ def create_openai_connector(
         try:
             _authorize(request, api_key)
             key = _idempotency_key(request)
-            async with image_slots if chat_images else nullcontext():
+            async with preparation_slots if chat_limit > MAX_REQUEST_BYTES else nullcontext():
                 text, requested_model, stream, include_usage, references = await prepare_chat(
                     request
                 )
                 if text is None:
+                    _log_lifecycle(
+                        "pi_compaction_empty",
+                        protocol=protocol,
+                        started=started,
+                        reply_timeout=reply_timeout,
+                    )
                     return _empty_checkpoint(requested_model, stream, include_usage)
                 key, input_ids = await upload(references, key)
                 del references

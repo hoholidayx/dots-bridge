@@ -1,6 +1,6 @@
 # OpenAI Connector 轮次与 Pi 压缩修复计划
 
-2026-12-15 独立复核。基线为 `dce0b07` 加工作区 8 个未提交文件。下文 Bridge 路径及行号均指此次快照。Pi 指本机 `pi/pi` 的 `046b6e9d5`（1.8.0），Pi 核心相对路径从 `packages/coding-agent/src/core/` 起算。pi-dots 指相邻仓库 `pi/pi_extensions/pi-dots` 的工作区，含未提交 PI-0 改动。本文只记录证据和后续计划。
+2026-12-15 独立复核。基线为 `dce0b07` 加工作区 8 个未提交文件。下文 Bridge 路径及行号均指此次快照。Pi 指本机 `pi/pi` 的 `046b6e9d5`（1.8.0），Pi 核心相对路径从 `packages/coding-agent/src/core/` 起算。pi-dots 指相邻仓库 `pi/pi_extensions/pi-dots` 的工作区，含未提交 PI-0 改动。该快照已提交为 `f70756c`。第一至三节保留当时的证据，第四、五节为原计划。[第六节](#p1-progress)记录后续实现和验收范围。
 
 **发布建议**　先修复旧轮重发，再决定截断策略。不要把当前的 Pi 文本识别和默认空回复直接发布为通用保护。按 [DEPLOYMENT.md](../DEPLOYMENT.md) 第 112、294 行，已部署的 0.7.4 支持忽略 Chat 工具声明，尚无这次摘要拦截。本次未访问正式服务。
 
@@ -88,4 +88,37 @@
 | 边界与负载 | 300 KiB、4 MiB、28 MiB 各测 −1、等值、+1，16,000 码点测同样边界。覆盖中文、转义、畸形 JSON、图片仅在历史、分块、无 Content-Length、中途断开及并发 1/2/4。记录 RSS、排队、线程与响应延迟。实际并行解析不超过配置，异常后槽位回收。结果按各入口预算验证 400/413，未授权大包不能进入 JSON 解析 |
 | 存储与路由 | 临时 SQLite 与假回调、假对象存储验证迁移、清理预览、引用保护、消费游标及不同会话同幂等键。请求 ID 逐项归属，无跨会话错配。若无会话键扩展，保持旧 metadata 完全一致 |
 
-实施后在隔离环境执行 README 的完整开发检查，包括 pytest、Ruff 检查与格式检查、构建，并核对 `uv lock --check`、安装后版本及启动选项。记录基线与新增用例差异。上述验收项尚待修复阶段执行，不以当前 761 项通过替代。
+实施后在隔离环境执行 README 的完整开发检查，包括 pytest、Ruff 检查与格式检查、构建，并核对 `uv lock --check`、安装后版本及启动选项。记录基线与新增用例差异。761 项通过是修复前的基线，各阶段须另行记录验收结果。
+
+<a id="p1-progress"></a>
+
+## 六、P1 实施记录（2026-12-15，离线）
+
+**状态**　两个 P1 的 Connector 修复已在 `f70756c` 之后完成，尚未部署。线上 0.7.4（`466e0f0`）仍有旧轮重发风险，也没有摘要拦截。发布和回退见 [DEPLOYMENT.md](../DEPLOYMENT.md#启停与验收)。
+
+### P1-A 只接纳以 user 收尾的新轮
+
+[协议解析](../src/dots_bridge/connectors/_openai_protocol.py)只检查数组末项。Chat REST、SSE 非法末项返回 HTTP 400，错误参数指向末项或其字段。WS 数组末项还需 `type` 为 `message` 或缺省，拒绝后同连接可继续使用。失败在上传、提交和 SSE 开流前发生。WS 字符串、历史工具结果后接新 user、Chat 工具声明、用户前缀和有序图片维持原语义。相同完整 user 的重试仍需复用原幂等键。
+
+### P1-B 将本地接管和兼容策略分开
+
+- **pi-dots** 沿用现有 PI-0 路由、一次性绑定、`session_before_compact` 和 `session_before_tree`。未改插件、Pi、Orca 或目标 Bot 配置。PI-0 provider 仅核验和捕获，尚未实现原生投递。未实现可选远程用途协议。启用路由前必须核实本地 hook 生效，不能依赖 Connector 保证历史不离开客户端。
+- **共享 Chat** 使用 `reject`。已识别摘要在预算内返回 400 `pi_compaction_disabled`。保留摘要特征的变体在两种模式下均拒绝，错误码为 `ambiguous_pi_summary`。超出入口硬上限时先返回 413。启用图片不提高摘要预算。服务端不根据客户端自报的 header、metadata 或字符数开启空回复。
+- **专用 Chat** 可显式设置 `--pi-compaction empty`。仅[已验证的 Pi 1.8 格式](../src/dots_bridge/connectors/_pi_compat.py)可在 4 MiB 内本地完成，鉴权和参数校验照常执行。空摘要可能截断活动上下文，切换模型也不会自动还原。格式识别仍可能误判同形普通消息或漏过新格式，详见[接口约定](reference.md#pi-compaction)。
+
+### 可复现实验和未覆盖范围
+
+使用已构建的 `@earendil-works/pi-coding-agent` 1.8.0 目录复核样本。脚本禁用网络，使用合成文本和假凭据，日常 pytest 直接读取 JSON，无需 Node。
+
+```sh
+node tests/fixtures/pi-1.8/capture.mjs "$PI_CODING_AGENT_DIR_PATH" | cmp - tests/fixtures/pi-1.8/chat.json
+.venv/bin/python -m pytest -q
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+uv lock --check
+```
+
+- 插件依赖和本机 Pi 构建产物生成的 5 个请求逐字节一致，拆轮的历史请求与首次摘要相同，故存 4 份。回放覆盖 REST/SSE、system 偏移、额外消息、去除 system、拆分部件、残缺包装、同形文本、认证、300 KiB 与 4 MiB 边界及普通中文提问 15,999 至 16,001 码点。另将 5 次实际 ASGI 空回复交回 Pi SDK 解析，均完成且模拟上游零请求。
+- Bridge 全量 811 项通过，较基线增加 50 项。Ruff 检查、格式检查、锁文件校验、隔离构建和临时 uv 环境安装通过，核对了新模块与 CLI 选项。构建沿用源码版本号，仅供本机验证。
+- pi-dots 工作区的类型检查、40 项单元测试和 14 项集成测试通过。离线覆盖本地手动及阈值压缩、普通模型路径、绑定失败和重载等场景。真实 Bot、目标网关、溢出重试和重启后的全链路验证仍需在启用前完成。
+- 本次顺带保留硬上限内的 JSON 解析错误 400，并为大包读取和解析复用两槽限制。P2 的慢读、过载和容量验收、存储与会话策略以及 P3 的版本发布和 schema 文档仍单独跟进。

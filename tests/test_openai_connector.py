@@ -358,6 +358,25 @@ async def test_invalid_unicode_is_rejected_before_upstream_encoding(payload):
         assert upstream.sent == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_chat_continuation_rejected_before_stream_or_enqueue(stream):
+    async with http_connector() as (http, _, upstream):
+        for tail in [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "x"}]},
+            {"role": "tool", "tool_call_id": "x", "content": "private result"},
+            {"role": "assistant", "content": "private answer"},
+        ]:
+            payload = chat_payload("private request", stream=stream, tools=[{}])
+            payload["messages"].append(tail)
+            response = await http.post("/v1/chat/completions", json=payload)
+            assert response.status_code == 400
+            assert response.json()["error"]["param"] == "messages[1]"
+            assert "private" not in response.text
+            assert "x-dots-request-id" not in response.headers
+            assert response.headers["x-should-retry"] == "false"
+        assert upstream.requests == []
+
+
 async def test_http_parallel_requests_correlate_replies_that_finish_in_reverse_order():
     upstream = UpstreamHTTP()
     first_enqueued = asyncio.Event()
@@ -499,6 +518,26 @@ async def test_http_disconnect_cancels_pending_reply_without_resending(stream):
             assert responses[0]["status"] == 499
         assert await asyncio.to_thread(bridge.cancelled.wait, 0.5)
     assert [text for text, _ in bridge.sent] == ["pending"]
+
+
+def test_websocket_tool_continuation_does_not_replay_or_close_connection():
+    bridge = FakeBridge()
+    items = [
+        {"type": "message", "role": "user", "content": "old"},
+        {"type": "function_call_output", "call_id": "x", "output": "private result"},
+    ]
+    with TestClient(create_openai_connector(api_key=KEY, client=bridge)) as http:
+        with http.websocket_connect("/v1/responses", headers=AUTH) as socket:
+            socket.send_json({"type": "response.create", "input": items, "stream_id": "a"})
+            error = socket.receive_json()
+            assert error["type"] == "error" and error["status"] == 400
+            assert error["stream_id"] == "a" and error["error"]["param"] == "input[1]"
+            assert "private" not in json.dumps(error)
+            assert bridge.sent == []
+            items.append({"type": "message", "role": "user", "content": "new"})
+            socket.send_json({"type": "response.create", "input": items, "stream_id": "b"})
+            assert_completed(receive_response(socket), "返信: new", stream_id="b")
+    assert [text for text, _ in bridge.sent] == ["new"]
 
 
 def test_websocket_turns_are_fifo_and_echo_stream_ids_while_ignoring_history():
@@ -690,7 +729,11 @@ async def test_pi_compaction_is_an_empty_local_completion(stream, chat_images, s
         [{"type": "text", "text": text}], stream=stream, stream_options={"include_usage": True}
     )
     payload["messages"].insert(0, {"role": "system", "content": PI_SYSTEM})
-    async with http_connector(chat_images=chat_images) as (http, _, upstream):
+    async with http_connector(chat_images=chat_images, pi_compaction="empty") as (
+        http,
+        _,
+        upstream,
+    ):
         response = await http.post("/v1/chat/completions", json=payload)
         assert response.status_code == 200
         assert "x-dots-request-id" not in response.headers
@@ -708,17 +751,17 @@ async def test_pi_compaction_is_an_empty_local_completion(stream, chat_images, s
         assert upstream.requests == []
 
 
-async def test_pi_compaction_match_requires_the_dedicated_system_and_conversation_shape():
+@pytest.mark.parametrize("mode", ["reject", "empty"])
+async def test_pi_compaction_preserves_ordinary_quotes_and_rejects_damaged_summary(mode):
     text = "<conversation>\nuser literal\n</conversation>\n\nsummary"
-    async with http_connector() as (http, _, upstream):
-        for system, user in [("ordinary", text), (PI_SYSTEM, "ordinary")]:
-            payload = chat_payload(user)
-            payload["messages"].insert(0, {"role": "system", "content": system})
-            response = await http.post("/v1/chat/completions", json=payload)
-            assert response.status_code == 200
-        assert [row["text"] for row in upstream.sent] == [text, "ordinary"]
+    async with http_connector(pi_compaction=mode) as (http, _, upstream):
         payload = chat_payload(text)
-        payload["messages"].insert(0, {"role": "system", "content": PI_SYSTEM})
+        payload["messages"].insert(0, {"role": "system", "content": "ordinary"})
+        assert (await http.post("/v1/chat/completions", json=payload)).status_code == 200
+        payload["messages"][0]["content"] = PI_SYSTEM
+        payload["messages"][1]["content"] = "missing wrapper"
+        assert (await http.post("/v1/chat/completions", json=payload)).status_code == 400
+        payload["messages"][1]["content"] = text
         assert (
             await http.post(
                 "/v1/chat/completions", json=payload, headers={"Authorization": "Bearer wrong"}
@@ -726,4 +769,4 @@ async def test_pi_compaction_match_requires_the_dedicated_system_and_conversatio
         ).status_code == 401
         payload["messages"][1]["content"] = text + "x" * (4 * 1024 * 1024)
         assert (await http.post("/v1/chat/completions", json=payload)).status_code == 413
-        assert len(upstream.sent) == 2
+        assert [row["text"] for row in upstream.sent] == [text]

@@ -291,7 +291,16 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 
 ## 启停与验收
 
-**Pi 压缩兼容改动已离线验证，尚未上线。** 部署中的 0.7.4 没有摘要拦截。发布包含改动的源码前，在开发环境运行 `python -m pytest -q tests/test_openai_connector.py -k pi_compaction`，检查鉴权、REST、SSE、请求大小、误匹配和模拟 Dot 零调用。无插件时，Pi 1.8 摘要请求仍经过代理和 Connector，识别成功后直接返回空内容，上限 4 MiB。普通文本和 WebSocket 仍为 300 KiB。若要求历史不离开 Mac，应使用已接管的 pi-dots 本地压缩。回退到旧 Connector 后不可依赖服务端拦截。
+**候选版 P1 修复已离线验证，尚未上线。** 线上 0.7.4（`466e0f0`）仍会向前查找 user，且不拦截摘要。`f70756c` 是修复前的开发快照，不能作为共享入口发布。以下要求适用于下一次升级。
+
+1. 客户端先去掉末尾占位，停止发送工具续轮。Chat `messages` 和 WS 数组 `input` 的末项必须为 user，WS 还要求 `type` 缺省或为 `message`。失败时 Chat 在开始 SSE 前返回 400，WS 返回 error，连接可继续使用。历史工具结果后接新的 user、Chat 顶层工具选项及 WS 字符串输入仍可用。
+2. 先在目标 Pi 进程核对 pi-dots 已接管指定模型的压缩和分支摘要，用合成内容确认没有摘要 HTTP 请求。若要求历史留在本机，插件未加载、被替换或接管失败时停用该 Dots 路由。无插件时历史会到达代理及 Connector，未知格式还可能送至 Dot。
+3. 共享 VPS 的 [启动脚本](scripts/vps-openai-service.py) 固定 `pi_compaction="reject"`。识别出的 Pi 1.8 摘要返回 400 `pi_compaction_disabled`，可辨认的残缺格式返回 400 `ambiguous_pi_summary`。普通文本和 WS 仍限 300 KiB。仅在接受本地上下文截断的独立实例显式设置 `--pi-compaction empty`，已验证格式才允许最多 4 MiB 并正常空回复。超出适用预算返回 413。启用图片不会扩大摘要预算。详见[协议边界](docs/reference.md#pi-compaction)。
+4. 发布前在源码目录的隔离环境运行下列测试。用模拟出口核对被拒续轮及命中摘要的上传和投递均为零，合法新轮只投递一次。不要使用真实历史探测。发现误投或误截断立即停用受影响的路由，按原请求 ID 核查，禁止重派。专用实例可先切回 `reject`，已截断的上下文不会自动恢复。回退应用时同步回退启动脚本，保留当前数据库，旧版本仍需隔离受影响客户端。
+
+```bash
+.venv/bin/python -m pytest -q tests/test_openai_protocol.py tests/test_openai_connector.py tests/test_openai_pi_compaction.py tests/test_openai_images.py tests/test_cli.py
+```
 
 在 VPS 上依次启动各服务。
 

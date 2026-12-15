@@ -45,6 +45,8 @@ async def serve():
         app = create_openai_connector(
             f"http://127.0.0.1:{settings.port}",
             api_key=settings.api_key,
+            # Shared client endpoint. Never opt other clients into Pi truncation.
+            pi_compaction="reject",
             chat_images=True,
             image_generations=True,
             image_edits=True,

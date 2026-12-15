@@ -43,22 +43,37 @@ Connecting the plugin and subscribing to events are separate steps.
 
 ### Supported behavior
 
-- Chat supports text and optional inline image input. WebSocket supports text. For Chat `messages` and array-form Responses `input`, **only the latest message with `role: user`** is forwarded. String-form `input` is forwarded as supplied.
+- Chat supports text and optional inline image input. WebSocket supports text. **The final item** of Chat `messages` or array-form Responses `input` must have `role: user`. For Responses its `type` must be `message` or omitted. Only that item is forwarded. WebSocket also accepts a plain `input` string.
+- A trailing tool result, assistant message, placeholder, `function_call_output` or malformed final item never triggers a search for an earlier user turn. Chat returns HTTP 400 before starting SSE. WebSocket emits an `error` event and accepts the next request. The error identifies the offending item or field. No attachment upload, bridge request or receipt is created.
 - Earlier history, system/developer messages, `instructions`, `previous_response_id`, and incoming `response_id` values are neither forwarded nor restored. dots maintains the conversation context.
 - Chat model names reach the same dot. The name `dots-image` is reserved for Images. Chat settings such as temperature and token limits are ignored.
-- Chat REST and SSE ignore `tools`, `tool_choice`, `parallel_tool_calls`, `functions` and `function_call`, including forced choices. Tool declarations and tool results are never forwarded. The connector neither executes client tools nor emits tool calls. Responses WebSocket retains its existing restrictions on client tools.
+- Chat REST and SSE ignore `tools`, `tool_choice`, `parallel_tool_calls`, `functions` and `function_call`, including forced choices. Tool declarations and historical tool results are never forwarded. Clients may keep tools enabled when submitting a new user turn. The connector neither executes client tools nor emits tool calls. Responses WebSocket retains its existing restrictions on client tools.
 - Chat preserves all text within the selected user message, including any prefix inserted by the host. A client needing the original typed text must verify it before submission. The connector cannot detect a new turn from a repeated transcript. For retries, reuse the same idempotency key.
-- Audio, generic files, structured output, multiple choices, warmup, steering, the Responses HTTP API, and retrieval of stored Responses are unsupported. An invalid latest message causes an error without falling back to earlier input.
+- Audio, generic files, structured output, multiple choices, warmup, steering, the Responses HTTP API, and retrieval of stored Responses are unsupported.
 - WebSocket supports replies to `response.create` and push messages through the custom `dots.subscribe` extension. Push messages are separate from Responses completion events and require an explicit client ACK to mark them as processed.
 - Regular REST returns only the final answer. SSE and Responses WebSocket also return progress updates. Progress does not complete a request; a final answer or cancellation closes it.
 - Requests already sent to dots continue after a disconnect or wait timeout. You can check their status using the HTTP response's `X-Dots-Request-ID` header, an error's `request_id`, or `metadata.dots_bridge_request_id` in WebSocket completion/failure responses.
 - The connector does not automatically resend requests. HTTP errors include `x-should-retry: false` for the official SDK. To avoid resending after a disconnect, disable automatic retries in your client. For HTTP, you can also retry with the same `Idempotency-Key` header (up to 128 characters).
-- A Pi 1.8 summary request must contain exactly two messages. The first must use the dedicated summarizer system prompt in the system or developer role. The second must contain a single user text with Pi’s conversation wrapper or split-turn headings. Each message may be a string or a single text part. Quoting a conversation in ordinary chat does not trigger this rule. After authentication and option checks, Chat returns empty assistant content with a normal stop in REST or SSE. No dot request, upload, receipt or request ID is created. The connector receives the history and allows up to 4 MiB for this request. Other clients and future prompt formats may not match.
-- Ordinary text requests and WebSocket messages are limited to 300 KiB. The latest text or prompt is limited to 16,000 Unicode code points. WebSocket accepts up to 16 queued requests in addition to the one being processed. Cross-origin browser access is not allowed.
+- Ordinary text requests and WebSocket messages are limited to 300 KiB. The final user text or prompt is limited to 16,000 Unicode code points. WebSocket accepts up to 16 queued requests in addition to the one being processed. Cross-origin browser access is not allowed.
 
 For direct use from Python, `dots_bridge.connectors.create_openai_connector(bridge_url, api_key=...)` returns a Starlette app.
 Serving the connector requires neither the OpenAI SDK nor an OpenAI API key.
 The protocol follows the official [Chat Completions streaming specification](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events) and [Responses WebSocket specification](https://developers.openai.com/api/docs/guides/websocket-mode).
+
+### Pi compaction
+
+Prefer pi-dots on the client. Its local compaction hook can complete a checkpoint without sending any summary request. With no hook, the gateway and connector receive the transcript. Chat REST and SSE apply the following server policy after authentication.
+
+| Connector setting | Recognized Pi 1.8 summary | Maximum summary body |
+| --- | --- | --- |
+| `--pi-compaction reject` (default) | HTTP 400 with `pi_compaction_disabled` | 300 KiB |
+| `--pi-compaction empty` (dedicated instance only) | After option checks, HTTP 200 with empty assistant text and a normal stop. SSE ends with `[DONE]`. | 4 MiB |
+
+The Python factory takes `pi_compaction="reject"` or `pi_compaction="empty"`. Client headers and metadata cannot enable empty checkpoints. A recognized request above the applicable budget returns 413. Ordinary text and WebSocket budgets stay at 300 KiB. Enabling inline Chat images does not increase the summary budget.
+
+A match requires exactly two messages. The first is the Pi 1.8 summarizer prompt in the system or developer role. The second is a user message with a conversation block or split-turn headings, followed by instructions. Each must be a string or a single text part. Recognizable partial matches, such as an extra message with the dedicated system prompt, return 400 with `ambiguous_pi_summary` in either mode. A quoted conversation block alone does not trigger the guard. Neither a rejected request nor an empty checkpoint creates a dot request, attachment, receipt or `X-Dots-Request-ID`.
+
+**An empty checkpoint can truncate Pi’s active context.** The original JSONL can remain on disk while a model selected later only sees the retained tail. Keep this option off on shared connectors. The guard recognizes [specific wire formats](../tests/fixtures/pi-1.8/chat.json). Identical ordinary prompts can match, and unrecognized formats can reach dots as normal turns. Where transcript privacy is required, verify local handling before enabling the route.
 
 ### Image requests
 
@@ -66,7 +81,7 @@ All three flags default to off. The corresponding `create_openai_connector` keyw
 
 | Enabled by | Request format | Behavior |
 | --- | --- | --- |
-| `--chat-images` | `POST /v1/chat/completions`, latest user content array with `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}` | Optional text parts joined with newlines. Image-only requests forward empty text. REST and SSE return text. |
+| `--chat-images` | `POST /v1/chat/completions`, final user content array with `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}` | Optional text parts joined with newlines. Image-only requests forward empty text. REST and SSE return text. |
 | `--image-generations` | `POST /v1/images/generations`, JSON with nonblank `prompt` | Wait for the original final reply and return one verified PNG. |
 | `--image-edits` | `POST /v1/images/edits`, multipart with nonblank `prompt` and one to four files under `image` or `image[]` | Preserve reference order. Do not mix field names or repeat scalar options. |
 

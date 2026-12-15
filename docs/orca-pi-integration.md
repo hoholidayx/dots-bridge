@@ -119,7 +119,9 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 **压缩有独立的触发点。** Pi 在请求前和回复后按模型窗口检查阈值。PI-0 本地实现保留这两个检查和手动压缩，在指定 Dots 模型的 `session_before_compact` 返回空摘要及 Pi 准备的 `firstKeptEntryId`、`tokensBefore`。Pi 跳过摘要调用，长历史不会作为一条 user 外发。完整记录仍在 JSONL，切回 Qwen 只看到截断后保留的部分。若分支切换要求摘要，`session_before_tree` 取消并提示切换常规模型。Qwen 自身按原设置压缩。单轮输入上限独立于 Pi 窗口。[Pi 阈值与摘要调用](../../../../pi/pi/packages/coding-agent/src/core/agent-session.ts) · [压缩设置与模型覆盖项](../../../../pi/pi/packages/coding-agent/docs/compaction.md)
 
-压缩保护已有离线验证，尚未部署。没有插件时，Pi 仍会向 Connector 传输历史。配套 Chat 路径对[已识别的 Pi 1.8 摘要请求](reference.md)在 Connector 内返回空回复，模拟 Dot 零调用。线上 0.7.4 不含此处理。
+**PI-0 与 Connector 的保护相互独立，均已离线验证。** pi-dots 保持本地 hook 和一次性用户轮绑定，不需要新增 header、metadata 或模型配置。目标 Bot 启用前须确认 hook 实际生效。若要求历史不出本机，插件缺失、被替换或路由校验失败时应停用该 Dots 路由。正常用户请求以 user 收尾，历史工具结果可以保留。不要将工具续轮或助手占位改写为 user。
+
+没有插件时，Pi 会将历史发给代理和 Connector。线上 0.7.4 没有摘要保护。下一版共享 Chat 默认拒绝[已识别的 Pi 1.8 摘要](reference.md#pi-compaction)和可辨认的残缺格式，未识别的变体仍有外发风险。仅在接受截断的专用旧客户端实例使用 `--pi-compaction empty`。该设置不会影响本地 hook，pi-dots 不依赖它。
 
 <a id="async-delegation"></a>
 

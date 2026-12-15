@@ -72,6 +72,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     openai.add_argument("--channel", default="default")
     openai.add_argument("--subscription-id")
+    openai.add_argument(
+        "--pi-compaction",
+        choices=("reject", "empty"),
+        default="reject",
+        help=(
+            "Reject recognized Pi summaries (default), or return empty Pi 1.8 checkpoints "
+            "on a dedicated connector. Empty checkpoints truncate active conversation context."
+        ),
+    )
     openai.add_argument("--chat-images", action="store_true", help="Allow inline Chat images")
     openai.add_argument("--image-generations", action="store_true", help="Enable image generation")
     openai.add_argument("--image-edits", action="store_true", help="Enable image editing")
@@ -207,6 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     channel=args.channel,
                     subscription_id=args.subscription_id,
                     reply_timeout=args.reply_timeout,
+                    pi_compaction=args.pi_compaction,
                     chat_images=args.chat_images,
                     image_generations=args.image_generations,
                     image_edits=args.image_edits,
