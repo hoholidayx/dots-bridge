@@ -121,7 +121,7 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 **PI-0 与 Connector 的保护相互独立，均已离线验证。** pi-dots 保持本地 hook 和一次性用户轮绑定，不需要新增 header、metadata 或模型配置。目标 Bot 启用前须确认 hook 实际生效。若要求历史不出本机，插件缺失、被替换或路由校验失败时应停用该 Dots 路由。正常用户请求以 user 收尾，历史工具结果可以保留。不要将工具续轮或助手占位改写为 user。
 
-没有插件时，Pi 会将历史发给代理和 Connector。线上 0.7.4 没有摘要保护。下一版共享 Chat 默认拒绝[已识别的 Pi 1.8 摘要](reference.md#pi-compaction)和可辨认的残缺格式，未识别的变体仍有外发风险。仅在接受截断的专用旧客户端实例使用 `--pi-compaction empty`。该设置不会影响本地 hook，pi-dots 不依赖它。
+没有插件时，Pi 会将历史发给代理和 Connector。线上 0.7.5 的共享 Chat 默认拒绝[已识别的 Pi 1.8 摘要](reference.md#pi-compaction)和可辨认的残缺格式，未识别的变体仍有外发风险。仅在接受截断的专用旧客户端实例使用 `--pi-compaction empty`。该设置不会影响本地 hook，pi-dots 不依赖它。
 
 <a id="async-delegation"></a>
 

@@ -109,13 +109,19 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ### OpenAI 兼容连接器与图片接口
 
-**2026-12-15 已部署**　Bridge 与连接器共用 `runtime/venv` 的 0.7.4（应用提交 `466e0f0`），各自有独立的 PID、日志和管理命令。图片能力复用原生附件协议，未迁移数据库。常规 CLI 三个图片开关默认关闭，VPS [管理脚本](scripts/vps-openai-service.py)通过应用工厂显式开启 Chat 看图、生成和编辑。沿用 Chat REST/SSE、模型列表和已有的 Responses WebSocket。
+**0.7.5 上线核验（2026-12-15 22:58，UTC+8）。** Bridge 与 OpenAI Connector 在 VPS 共用 [0.7.5 应用包](https://github.com/hoholidayx/dots-bridge/commit/a2598289654401497a01acf0da7733abf1362eda) 和 `runtime/venv`，分别由 `runtime/service`、`runtime/openai-service` 管理。共享入口使用 `pi_compaction="reject"`。Chat 看图、生成、编辑三个开关均保持开启，Mihomo 出口、NAS 与 Tailscale 转发、订阅和数据库配置不变。未部署 pi-dots，也未引入会话隔离。
+
+- 本机 Python 3.11、3.12、3.13 隔离环境各通过 834 项回归，Ruff、锁文件校验、独立构建与安装通过。VPS 使用独立可迁移 uv 环境和锁文件，核对 25 个 Python 文件与应用提交逐字节一致。74 个已安装包中只有 dots-bridge 版本变化。以服务账户和模拟上游验证 REST/SSE、带工具及无工具的正常轮次、拒绝续轮、WS 报错后继续接收新轮。
+- 切换时无在途请求，停机备份与上线后的 SQLite 完整性检查通过，schema 保持 7。两个进程在启动终端退出后均能独立运行，回环监听和健康检查正常。Mac 通过 NAS 核对 `dots`、`dots-image` 和宿主 MCP 11 个工具。REST/SSE 拒绝工具续轮。同一 WS 连续两次拒绝非法末项。Pi 1.8 摘要及残缺格式分别返回 400 `pi_compaction_disabled` 和 `ambiguous_pi_summary`。超 300 KiB、未超开图硬上限的坏 JSON 返回 400，普通文本超字节预算返回 413。生成和编辑的非法输入均返回 400。
+- 公网健康与两个 OAuth 发现端点返回 200。公网 `/host/mcp`、`/api/subscriptions`、`/v1/models` 和编码斜杠探针均返回 403。切换及探针前后的消息、回执、消费游标记录和附件数量一致。此次未向真实 Dot 投递，未上传 R2，也未运行生产清理。以下旧版真实收发记录保留各自的验收范围。
+
+常规 CLI 的三个图片开关默认关闭，VPS [管理脚本](scripts/vps-openai-service.py)在应用工厂显式开启。客户端沿用原有 Chat REST/SSE、模型列表和 Responses WebSocket。[输入限额和清理预览](#启停与验收) · [版本回退](#备份与恢复)
 
 **0.7.4 Chat 工具兼容。** REST 和 SSE 忽略客户端工具声明、工具选择及工具结果，只转发最后一条 user 的文字和有序图片。若客户端在同一条 user 中插入额外文本，Connector 会保留。Images 和 Responses WebSocket 行为不变。
 
-**升级核验。** 用锁文件构建候选环境，核对 23 个 Python 文件及全部依赖。切换前后 SQLite schema 均为 7，完整性检查通过。Pi 1.8.0 在 Mac 上分别以默认 4 个工具和 `--no-tools` 调用本地 Connector，模拟出口各收到一次，正文与参数一致。VPS 服务账户下用已安装包复测 REST/SSE 及工具开关共四种组合，模拟出口一致。通过私网发送带工具、空正文的无投递探针，400 的错误字段从 `tools` 变为 `messages[0].content`。此项只验证校验路径。
+**0.7.4 升级核验。** 用锁文件构建候选环境，核对 23 个 Python 文件及全部依赖。切换前后 SQLite schema 均为 7，完整性检查通过。Pi 1.8.0 在 Mac 上分别以默认 4 个工具和 `--no-tools` 调用本地 Connector，模拟出口各收到一次，正文与参数一致。VPS 服务账户下用已安装包复测 REST/SSE 及工具开关共四种组合，模拟出口一致。通过私网发送带工具、空正文的无投递探针，400 的错误字段从 `tools` 变为 `messages[0].content`。此项只验证校验路径。
 
-**2026-12-15 正式 Dot 纯文本验收。** 经 Mac、NAS 和 VPS 发送两条消息。无插件 Pi 1.8.0 携带 4 个默认工具，使用本机一次性转发核对 SSE 请求。另一条通过 REST 提交，包含历史对话、工具结果及强制工具选择。从 Bridge 入队到记录最终回复分别为 16.1 秒和 39.2 秒。两次均准确返回预期测试码。核对出站事件和回执，每个请求只投递一次、收到一条最终回复，仅转发末条 user 正文，未携带历史、工具字段或附件。未验证 Orca 同条消息内的注入剔除。
+**0.7.4 正式 Dot 纯文本验收（2026-12-15）。** 经 Mac、NAS 和 VPS 发送两条消息。无插件 Pi 1.8.0 携带 4 个默认工具，使用本机一次性转发核对 SSE 请求。另一条通过 REST 提交，包含历史对话、工具结果及强制工具选择。从 Bridge 入队到记录最终回复分别为 16.1 秒和 39.2 秒。两次均准确返回预期测试码。核对出站事件和回执，每个请求只投递一次、收到一条最终回复，仅转发末条 user 正文，未携带历史、工具字段或附件。未验证 Orca 同条消息内的注入剔除。
 
 ```bash
 cd /root/workspace/dots-bridge
@@ -161,7 +167,7 @@ bucket = "<PRIVATE_R2_BUCKET>"
 
 图中的虚线表示附件数据流。Dot 和应用使用短期 URL 直接上传和下载。无引用附件可由 Bridge 的云端清理移除。[附件协议](docs/reference.md#attachments-and-final-sends)
 
-从 schema 5 首次升级到附件版时，暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。该次升级会迁移到 schema 6。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
+从 schema 5 升级到当前版本时，暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。当前版本会直接迁移到 schema 7。早期附件版的 schema 6 也会自动升级到 7。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
 
 ## Cloudflare 公网入口
 
@@ -275,7 +281,7 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 }
 ```
 
-在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.4 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.5 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
 
 Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。排障时使用独立的消费身份，避免推进其他客户端的游标。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
@@ -291,7 +297,7 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 
 ## 启停与验收
 
-**候选版 P1 修复已离线验证，尚未上线。** 线上 0.7.4（`466e0f0`）仍会向前查找 user，且不拦截摘要。`f70756c` 是修复前的开发快照，不能作为共享入口发布。以下要求适用于下一次升级。
+**0.7.5 已启用末项校验及共享入口摘要拒绝。** 客户端升级和回退时按下列步骤核对。
 
 1. 客户端先去掉末尾占位，停止发送工具续轮。Chat `messages` 和 WS 数组 `input` 的末项必须为 user，WS 还要求 `type` 缺省或为 `message`。失败时 Chat 在开始 SSE 前返回 400，WS 返回 error，连接可继续使用。历史工具结果后接新的 user、Chat 顶层工具选项及 WS 字符串输入仍可用。
 2. 先在目标 Pi 进程核对 pi-dots 已接管指定模型的压缩和分支摘要，用合成内容确认没有摘要 HTTP 请求。若要求历史留在本机，插件未加载、被替换或接管失败时停用该 Dots 路由。无插件时历史会到达代理及 Connector，未知格式还可能送至 Dot。
@@ -302,7 +308,7 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 .venv/bin/python -m pytest -q tests/test_openai_protocol.py tests/test_openai_connector.py tests/test_openai_pi_compaction.py tests/test_openai_images.py tests/test_cli.py
 ```
 
-**P2 候选版已离线验证，尚未部署。** 线上仍为 0.7.4（`466e0f0`）。以下新限制和推送计数只适用于升级后的对应组件，不能按源码推断线上状态。
+**0.7.5 已启用请求预算和清理预览计数。** 早期保存的预览可能没有推送计数。
 
 - Connector 先鉴权，再检查 `Content-Length` 和实际字节数。普通 Chat、生成及 WS 限 300 KiB，专用空摘要最多 4 MiB，开图 Chat 和编辑入口最多 28 MiB。开图不会放宽纯文本及摘要预算。硬上限内的坏 JSON、参数或正文超 16,000 码点返回 400，超字节预算返回 413。`stream_options.include_usage` 若传入必须为布尔值。
 - 允许大包的入口在读入前限流。开图 Chat 和编辑共用两个槽位，取图也使用同一组槽位。关闭 Chat 图片时，专用 4 MiB 摘要入口独立使用两个槽位。每组最多另有两个输入等待 1 秒，满额或等待超时返回 429。即使本次请求很小也按入口执行。等待 Dot 回复不占槽。取图仍受回复等待期限约束。
@@ -365,6 +371,14 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。
 
 ## 备份与恢复
+
+### 0.7.5 回退至 0.7.4
+
+VPS 备份目录为 `runtime/releases/bridge-0.7.5-a259828-20261215/`。内含 `venv-0.7.4`、原 `service`、`openai-service`、`cleanup`、`bridge-before.toml`、`bridge-before.sqlite3` 和切换前后的提交记录。回退时保留最新数据库、当前私有配置及已提交请求的编号。
+
+1. 暂停发送工具续轮和可能外发历史的 Pi 路由，确认无在途请求。依次停止 `runtime/openai-service`、`runtime/service`。另存最新 SQLite 及伴随文件、配置、脚本和当前环境。
+2. 确认 `source/` 无未提交改动，检出升级前的 `dce0b07`（应用代码与 `466e0f0` 相同）。将 0.7.5 环境移到独立位置，将备份的 `venv-0.7.4` 移回 `runtime/venv`，恢复原 `openai-service` 和权限。旧工厂不接受 `pi_compaction` 参数。本次 `service` 和 `cleanup` 未变。
+3. 先启动 Bridge 再启动 Connector。核对安装版本 0.7.4、两个进程和健康端点、NAS 模型列表、宿主工具及数据库完整性。旧版会向前查找 user，缺少摘要拦截和清理预览的推送计数。不要将缺失计数视为零，勿自动重派旧请求。
 
 ### 0.7.4 回退至 0.7.3
 

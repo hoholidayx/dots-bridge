@@ -1,6 +1,6 @@
 # Dots 接入规划 · Orca 的 Pi 插件与 OpenAI 兼容图片接口
 
-**API-1、API-2、API-3 已从 0.7.3 起在 [VPS](../DEPLOYMENT.md#openai-connector) 启用并通过[验收](#api-acceptance)。通用 CLI 默认关闭图片开关。0.7.4 已上线 Chat 工具兼容。独立 Pi 插件目前只有脚手架，尚未接入消息。** 最终接入 Orca 的交付物是一个可安装、可停用的 Pi 扩展。Orca 桌面端、手机端、主机进程和 Pi 核心均保持原样。
+**API-1、API-2、API-3 已从 0.7.3 起在 [VPS](../DEPLOYMENT.md#openai-connector) 启用并通过[验收](#api-acceptance)。通用 CLI 默认关闭图片开关。0.7.5 已上线末项校验、摘要保护和请求限额。独立 Pi 插件已完成 PI-0 本地核验，尚未接入真实消息。** 最终接入 Orca 的交付物是一个可安装、可停用的 Pi 扩展。Orca 桌面端、手机端、主机进程和 Pi 核心均保持原样。
 
 | 工作 | 入口与交付物 | 独立验收环境 |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ Orca 原生单聊 → Pi 扩展（对话或异步派单）→ Bridge /api/* → 
 
 本节只适用于通用客户端。在现有 Connector 内实现，保持模型别名 `dots` 与 Bearer 鉴权。普通文件和远程取图不在本轮。
 
-自 0.7.4 起，Chat REST 与 SSE 忽略客户端工具声明、工具选择和历史工具结果，既不执行工具也不返回工具调用。线上 0.7.4 仍会向前查找 user。候选版要求数组末项是 user，拒绝工具续轮和助手占位，避免重复投递旧文字或旧图。若 Orca 已把交接说明写入这一条 user，Connector 会保留整条。原文核验和真实用户轮绑定仍由 Pi 插件在本机完成。[部署验证与回退](../DEPLOYMENT.md#openai-connector)
+自 0.7.4 起，Chat REST 与 SSE 忽略客户端工具声明、工具选择和历史工具结果，既不执行工具也不返回工具调用。自 0.7.5 起，线上要求数组末项是 user，拒绝工具续轮和助手占位，避免重复投递旧文字或旧图。若 Orca 已把交接说明写入这一条 user，Connector 会保留整条。原文核验和真实用户轮绑定仍由 Pi 插件在本机完成。[部署验证与回退](../DEPLOYMENT.md#openai-connector)
 
 ### 实现边界
 
