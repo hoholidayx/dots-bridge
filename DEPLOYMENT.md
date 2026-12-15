@@ -109,11 +109,12 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ### OpenAI 兼容连接器与图片接口
 
-**0.7.6 内网免密已上线（2026-12-16）。** VPS 的 Bridge 与 OpenAI Connector 已从 `2746b6c` 上的本地修改构建并安装，未提交版本变更。VPS 的 `source/` 已同步改动，25 个 Python 文件与运行包逐一相符。切换前无在途请求，本次没有新增备份。两个服务均通过独立进程和健康检查。旧版要求非空密钥，回退前需先处理配置兼容性。
+**0.7.6 内网免密已上线（2026-12-16）。** VPS 的 Bridge 与 OpenAI Connector 共用 [0.7.6 应用代码](https://github.com/hoholidayx/dots-bridge/commit/c352ef2ed15f35585d4cc9faa35cd62cef574318)。已逐一核对运行包内的 25 个 Python 文件，均与该提交相符。切换前无在途请求，本次没有新增备份。两个服务均通过独立进程和健康检查。旧版要求非空密钥，回退前需先处理配置兼容性。
 
 - `bridge.toml` 顶层的 `api_key` 和 `host_mcp_token_sha256` 均为空字符串。NAS 保留 HTTPS，移除源 IP 名单，清除转发的 Authorization，VPS 保留 Tailscale Serve。能访问这些私网端口的客户端可直接发送消息、读取历史、获取附件、推进游标和管理订阅。仅 pi-dots 插件检查 Orca 原生单聊、个人输入和会话归属。
 - Mac 经 NAS 访问 `/v1/models`、`/api/subscriptions` 和 `/host/mcp` 的 `tools/list`，无认证头、空值、任意 Bearer 及其他格式均返回 200。模型、目标订阅和 11 个宿主工具可见。NAS 本机经 HTTPS 访问模型列表也返回 200。Responses WebSocket 通过无认证头、空值和任意 Bearer 三种握手检查，均为 101。公网健康和两个 OAuth 发现端点返回 200，三个私网入口在公网均返回 403。Cloudflare、Dot OAuth、Webhook 签名、存储密钥和 R2 授权未改。
 - Bridge 本地通过 838 项测试、Ruff、锁文件检查和构建。Mac 已清空宿主令牌文件，CC Switch 和 Pi 的 Dots Provider 不保存密钥。独立验收 Bot 已更新 pi-dots，新进程能选择 256K 图文模型。此次免密核验未发消息给 Dot，未上传 R2。
+- 后续在同一个验收 Bot 部署了 [pi-dots 的消息 ID 绑定版本](https://github.com/hoholidayx/pi-dots/commit/1d6510c26a85d76f85bee80cb57ca9cbd45d3fa6)。桌面单聊逐条发送三条相同文字，三个独立请求各有一次投递和一条最终回执。
 
 **0.7.5 历史核验（2026-12-15 22:58，UTC+8）。** Bridge 与 OpenAI Connector 在 VPS 共用 [0.7.5 应用包](https://github.com/hoholidayx/dots-bridge/commit/a2598289654401497a01acf0da7733abf1362eda) 和 `runtime/venv`，分别由 `runtime/service`、`runtime/openai-service` 管理。共享入口使用 `pi_compaction="reject"`。Chat 看图、生成、编辑三个开关均保持开启，Mihomo 出口、NAS 与 Tailscale 转发、订阅和数据库配置不变。未部署 pi-dots，也未引入会话隔离。
 

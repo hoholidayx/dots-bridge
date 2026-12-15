@@ -1,6 +1,6 @@
 # Orca 原生单聊接入 Dots Bridge 的 Pi 扩展设计
 
-**独立 Pi 扩展 `pi-dots` 已完成 PI-0 本地核验、PI-1 桌面单聊文字和 PI-2 双图实测。** 在指定 Bot 的原生单聊中，用户能手动从 Qwen 切到 Dots，再切回 Qwen。对话模式只向 Dot 发送可验证的本轮原文及图片。Pi 在原分支保留问答，切回 Qwen 后可以接着讨论。[异步派单](#async-delegation)仍在规划中。
+**独立 Pi 扩展 `pi-dots` 已完成 PI-0 本地核验、PI-1 桌面单聊文字和 PI-2 双图实测。** 验收 Bot 使用 DeepSeek V4.1 Flash → Dots → DeepSeek V4.1 Flash，切回后能在原分支引用 Dots 的回答。Qwen 用于离线验证。对话模式只向 Dot 发送核实过的本轮原文及图片。[异步派单](#async-delegation)仍在规划中。
 
 ## 接入边界与安装
 
@@ -16,7 +16,7 @@
 | --- | --- |
 | 本次静态核对 | Orca `c32280911`、Pi `046b6e9d5`（coding-agent 1.8.0）、Bridge `5fb4d0d`。下文的源码链接按这三个版本阅读。 |
 | 已有 Mac 验证记录 | Node 的 `node:sqlite` 以 `DatabaseSync` 的 `readOnly: true` 打开 Orca 的 WAL 数据库，能读到已提交记录。既有抽样覆盖 4 个会话、24 条纯文本消息，未采到附件实录。本次仅引用汇总。 |
-| 待验收 | 扩展尚未安装到目标 Bot。iPhone 首轮的端到端关联、手机模型选择界面、两种附件轨道、并发与重启恢复、长历史下的压缩策略，都需要后述夹具或测试设备验证。 |
+| 验收范围 | 已在独立桌面 Bot 单聊核对有序双图及同文连续发送。iPhone 新消息的端到端投递、手机模型选择、临时图片、并发与重启恢复、长历史压缩仍需实机验收。详见 [pi-dots 验收记录](https://github.com/hoholidayx/pi-dots/blob/1d6510c26a85d76f85bee80cb57ca9cbd45d3fa6/docs/roadmap.md)。 |
 
 ## 一条消息的往返
 
@@ -52,7 +52,7 @@ Orca 在主机内把 `clientMessageId` 与待确认的派发关联起来。写�
 
 ### 首轮定位与个人输入
 
-Orca 在结构化子进程启动时注入 `ORCA_AGENT_SESSION_ID` 和 `ORCA_STRUCTURED_SESSION=1`，已安装的 Mac 应用环境还提供 `ORCA_USER_DATA_PATH`。首轮就能定位 `<ORCA_USER_DATA_PATH>/agent-session-domain.db` 和 Orca session，无需等待 Pi 生成 transcript 或回填 provider handle。扩展将 profile 与预先绑定的本机实例、Bot workspace 核对，使用短只读事务读取含已提交 WAL 的一致快照，不迁移、写回或 checkpoint Orca 数据库。缺少定位信息、WAL 快照不可读或版本不受支持时，Dots 显示本地错误。[启动环境](../../../../orca/orca/src/main/runtime/agent-session/environment/structured-session-child-env.ts) · [数据库命名](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-host-database.ts) · [表结构](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-domain-schema-001.ts)
+Orca 在结构化子进程启动时注入 `ORCA_AGENT_SESSION_ID` 和 `ORCA_STRUCTURED_SESSION=1`，已安装的 Mac 应用环境还提供 `ORCA_USER_DATA_PATH`。首轮就能定位 `<ORCA_USER_DATA_PATH>/agent-session-domain.db` 和 Orca session，无需等待 Pi 生成 transcript 或回填 provider handle。扩展按当前进程的 profile、会话和 Bot 工作区交叉核对，使用短只读事务读取含已提交 WAL 的一致快照，不迁移、写回或 checkpoint Orca 数据库。缺少定位信息、WAL 快照不可读或版本不受支持时，Dots 显示本地错误。[启动环境](../../../../orca/orca/src/main/runtime/agent-session/environment/structured-session-child-env.ts) · [数据库命名](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-host-database.ts) · [表结构](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-domain-schema-001.ts)
 
 | 本机数据 | 对本轮的用途 |
 | --- | --- |
@@ -65,12 +65,12 @@ Orca 在结构化子进程启动时注入 `ORCA_AGENT_SESSION_ID` 和 `ORCA_STRU
 
 ### 从 input 到 provider 的关联规则
 
-1. **圈定可能的派发。** 对话模式仅在已选 Dots 且实际收到 `input.source='rpc'` 时取证。启用 PI-5 后，常规模型下的 RPC 用户轮也可在本机保留仅本轮有效的输入绑定，供派单工具复核。普通对话照常继续，绑定本身没有外发权限。在同一短快照内核对活动 epoch、当前 fence、该尝试的受理及 handover 证据，例如 `facts_json.handover` 的 fence 和交付位置。`pending` 仍可参与核对。排队消息还要从 `admission_family_id` 追到 `journal_queue_cards`，核对单卡的修订、状态和 `consumedAs`。辨认编辑、撤回、已结束、旧代次及 `facts_json.admission.batchMessageIds` 所示的多卡合并。如果一条来源不明或已取消的派发也可能产生眼前的 input，就有歧义。
-2. **逐字核对。** 按该版 `preparePiRpcPrompt` 的规则，将原始 body 中非空 text blocks 保序、以换行连接为 `T`。无前缀时验证 `input.text === T`。有前缀时，仅在该次派发有匹配的 handover 证据、属于已知前置形态且 `input.text.endsWith(T)` 精确成立时接受。保留空格、换行、Unicode 及用户自己写的标记。不得靠分隔符、宽泛正则、trim 或截取最后一段恢复原文。附件占位按下一节单独解析。纯附件时空后缀毫无区分力，必须以同轮附件及派发证据完成关联。[原始 blocks 与前置边界](../../../../orca/orca/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-handover-dispatch.ts) · [Pi 帧构造](../../../../orca/orca/src/main/pi/rpc/prompts/rpc-prompt.ts)
-3. **只认领一条。** 同时满足来源、正文、handover、队列及附件证据，且仅有一个可能的消息身份，才建立绑定。允许用序号或游标缩小读取范围，边界不能排除其他可能候选时停发。禁止按最新行、最大序号、时间最接近或游标后的第一条认领，禁止把游标后的积压批量消费。只可在有限时间内重读可能已提交的证据。相同正文并发、后缀相互包含、取消与迟到输入交错、重试归属未知、stale fence 或 epoch 变化无法消歧时，上传和消息提交均为零。
-4. **把绑定交给本次模型调用。** hook 保留候选并让 Pi 继续处理输入。到实际用户轮，再将 Orca 的 `(session_id, epoch, message_id)`、有序附件摘要与 Pi session、分支和新接纳的用户条目绑定。可在请求期 `context` 的内存副本上用对象身份（如 `WeakMap`）关联一次性调用凭条，由专用 provider 在 `streamSimple` 入口核销。此交接须用 1.8.0 夹具验证，复制丢失关联、排队合流、模型切换或分支变化一律拒发。禁止用全局“最近一次 input”槽位。Pi 的 input runner 会捕获 hook 异常，因此 provider 必须独立检查凭条、活动代次及取消信号。没有已绑定当轮就返回本地错误，不回落到 Pi prompt、历史末条、OpenAI 入口或另一模型。[Pi 输入与请求期接口](../../../../pi/pi/packages/coding-agent/src/core/extensions/types.ts) · [hook 调用和异常处理](../../../../pi/pi/packages/coding-agent/src/core/extensions/runner.ts)
+1. **先取消息 ID。** 在 Dots 的 `input.source=rpc` 回调中，用会话、当前 epoch 和 `handover_fence` 查询 `current=1` 的未决派发。只读取 `message_id` 和 `dispatch_state`，只允许唯一一条 `pending`。缺失、多个未决 ID 或出现 `unknown` 时停止。不得按正文、作者、序号或时间筛选。
+2. **按 ID 读取原文。** 用 `(session_id, epoch, message_id)` 读取受理项，核对 `payload.clientMessageId`、来源、交接和队列归属。将非空 text blocks 按顺序用换行连接，保留空格、换行和 Unicode。仅在 ID 已确定后核对 Pi 的输入和有序附件。交接前缀须有对应证据，中止历史只按 `carries` 指定的 ID 读取。[原始 blocks 与前置边界](../../../../orca/orca/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-handover-dispatch.ts) · [Pi 帧构造](../../../../orca/orca/src/main/pi/rpc/prompts/rpc-prompt.ts)
+3. **后续复核沿用同一 ID。** 允许该 ID 从 `pending` 转为 `accepted`。遇到取消、替换、归属不明或会话代次冲突时，在外发前停止。同一 ID 的重试复用原请求。再次主动发相同的文字或图片会获得新 ID，按独立消息处理。
+4. **把绑定交给本次模型调用。** hook 保留已核验的 ID并让 Pi 继续处理输入。到实际用户轮，再将 Orca 的 `(session_id, epoch, message_id)`、有序附件摘要与 Pi session、分支和新接纳的用户条目绑定。在请求期 `context` 的内存副本上用对象身份（`WeakMap`）关联一次性调用凭条，由专用 provider 在 `streamSimple` 入口核销。此交接已用 Pi 1.8.0 夹具验证，复制丢失关联、排队合流、模型切换或分支变化一律拒发。禁止用全局“最近一次 input”槽位。Pi 的 input runner 会捕获 hook 异常，因此 provider 必须独立检查凭条、活动代次及取消信号。没有已绑定当轮就返回本地错误，不回落到 Pi prompt、历史末条、OpenAI 入口或另一模型。[Pi 输入与请求期接口](../../../../pi/pi/packages/coding-agent/src/core/extensions/types.ts) · [hook 调用和异常处理](../../../../pi/pi/packages/coding-agent/src/core/extensions/runner.ts)
 
-**插件能掌握的证据边界。** Orca 内部的 `prependedContextOf(own, sent)` 能记录前置 block 数或字符数，Pi 的 `input` 事件却没有这些字段或 `clientMessageId`。扩展只利用现有只读证据，不假设能取得主机内存里的原文边界。Pi 的 `emitContext` 会先执行 `structuredClone`，不能直接用 input 对象身份贯穿整个调用。请求期绑定能否传到 provider 是 PI-0 要验证的问题。若复制、排队或重试导致关联丢失，显示“无法确认本轮原文，未发送至 Dots”，不换通道补发，也不要求修改 Orca。
+**插件能掌握的证据边界。** Orca 内部的 `prependedContextOf(own, sent)` 能记录前置 block 数或字符数，Pi 的 `input` 事件却没有这些字段或 `clientMessageId`。扩展只利用现有只读证据，不假设能取得主机内存里的原文边界。Pi 的 `emitContext` 会先执行 `structuredClone`，不能直接用 input 对象身份贯穿整个调用。若复制、排队或重试导致关联丢失，显示“无法确认本轮原文，未发送至 Dots”，不换通道补发，也不要求修改 Orca。
 
 ## 输入附件
 
