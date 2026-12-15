@@ -349,6 +349,7 @@ Authenticate with `api_key` from `bridge.toml`.
 **Only the latest `role="user"` message is sent to dots, even if you supply conversation history.**
 Conversation context stays with dots. `previous_response_id` is optional and ignored.
 Chat and WebSocket return text. System/developer messages and generation settings are not forwarded.
+Chat REST and SSE ignore client tool declarations, selection options and tool results. Clients can leave tools enabled. Any text embedded in the latest user message stays intact.
 See the [protocol reference](docs/reference.md#openai-compatible-protocol) for the compatibility scope.
 
 #### Optional images
@@ -650,7 +651,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.7.3-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.7.4-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

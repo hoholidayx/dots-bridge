@@ -140,7 +140,19 @@ async def finish(bridge, objects, rid, files=(), text="final"):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-async def test_sdk_chat_sends_only_ordered_latest_images_and_text(tmp_path, stream, caplog):
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {
+            "tools": [{"type": "function", "function": {"name": "unused"}}],
+            "tool_choice": "required",
+        },
+    ],
+)
+async def test_sdk_chat_sends_only_ordered_latest_images_and_text(
+    tmp_path, stream, caplog, options
+):
     caplog.set_level(logging.INFO, logger="httpx")
     async with connector(tmp_path) as (api, objects, bridge, webhook, http, token):
         sdk = AsyncOpenAI(
@@ -163,7 +175,7 @@ async def test_sdk_chat_sends_only_ordered_latest_images_and_text(tmp_path, stre
             },
         ]
         request = asyncio.create_task(
-            sdk.chat.completions.create(model="dots", messages=messages, stream=stream)
+            sdk.chat.completions.create(model="dots", messages=messages, stream=stream, **options)
         )
         data = await event(webhook)
         assert data["text"] == " first\nsecond "
@@ -372,7 +384,7 @@ async def test_invalid_chat_rejected_before_any_upload(monkeypatch):
             chat(*[part()] * 5),
             chat(part(), stream="yes"),
             chat(part(), {"type": "text", "text": "   "}),
-            chat(part(), tools=[{}]),
+            chat(part(), n=2),
         ):
             assert (await api.post(CHAT, json=payload)).status_code == 400
         monkeypatch.setattr(inputs, "MAX_PIXELS", 239)

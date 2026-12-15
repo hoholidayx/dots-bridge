@@ -175,12 +175,15 @@ def _model(payload: dict[str, Any], default: str) -> str:
 def _options(payload: dict[str, Any], *, websocket: bool = False) -> None:
     if "n" in payload and (type(payload["n"]) is not int or payload["n"] != 1):
         raise ProtocolError("Only n=1 is supported.", param="n")
-    for key in ("tools", "functions"):
-        if payload.get(key) not in (None, []):
-            raise ProtocolError("Client-supplied tools are not supported.", param=key)
-    for key in ("tool_choice", "function_call"):
-        if payload.get(key) not in (None, "none", "auto"):
-            raise ProtocolError("Client-side tool calling is not supported.", param=key)
+    # Chat clients may attach tools to every turn. Only latest_chat_text selects
+    # input for Dot. Keep the existing Responses WebSocket validation separate.
+    if websocket:
+        for key in ("tools", "functions"):
+            if payload.get(key) not in (None, []):
+                raise ProtocolError("Client-supplied tools are not supported.", param=key)
+        for key in ("tool_choice", "function_call"):
+            if payload.get(key) not in (None, "none", "auto"):
+                raise ProtocolError("Client-side tool calling is not supported.", param=key)
     if payload.get("modalities") not in (None, ["text"]):
         raise ProtocolError("Only text output is supported.", param="modalities")
     if payload.get("audio") is not None:

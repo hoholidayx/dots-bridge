@@ -225,6 +225,50 @@ async def test_http_json_forwards_only_latest_user_text_and_configured_routing()
     ]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"tools": [{}]},
+        {
+            "tools": [{"type": "function", "function": {"name": "private_tool"}}],
+            "tool_choice": {"type": "function", "function": {"name": "private_tool"}},
+            "parallel_tool_calls": True,
+        },
+        {"functions": [{"name": "private_tool"}], "function_call": {"name": "private_tool"}},
+    ],
+)
+async def test_chat_ignores_client_tools_and_preserves_the_entire_latest_user(stream, options):
+    text = "synthetic prefix\n  current user text  "
+    messages = [
+        {"role": "user", "content": "old question"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "private_tool"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "private result"},
+        {"role": "user", "content": text},
+    ]
+    async with http_connector() as (http, _, upstream):
+        response = await http.post(
+            "/v1/chat/completions",
+            json=chat_payload(messages=messages, stream=stream, **options),
+        )
+    assert response.status_code == 200
+    assert len(upstream.sent) == 1
+    assert upstream.sent[0]["text"] == text
+    assert "private" not in json.dumps(upstream.sent)
+    assert "private" not in response.text
+    assert "tool_calls" not in response.text
+    assert "function_call" not in response.text
+    if stream:
+        assert "data: [DONE]" in response.text
+    else:
+        assert response.json()["choices"][0]["message"]["content"] == "返信: " + text
+
+
 async def test_http_sse_contains_complete_unicode_reply_and_done_without_consuming_pushes():
     async with http_connector() as (http, _, upstream):
         response = await http.post(
@@ -276,6 +320,7 @@ async def test_models_and_bearer_auth_reject_before_any_upstream_call():
     "payload",
     [
         {"messages": [{"role": "system", "content": "no user"}]},
+        {"messages": [{"role": "tool", "content": "no user"}], "tools": [{}]},
         chat_payload(""),
         chat_payload("a" * 16001),
         chat_payload(
@@ -517,7 +562,14 @@ def test_websocket_connections_do_not_block_each_other():
 
 @pytest.mark.parametrize(
     "invalid",
-    ["not-json", "[]", '{"type":"response.cancel"}', '{"type":"response.create","input":""}'],
+    [
+        "not-json",
+        "[]",
+        '{"type":"response.cancel"}',
+        '{"type":"response.create","input":""}',
+        '{"type":"response.create","input":"blocked","tools":[{}]}',
+        '{"type":"response.create","input":"blocked","tool_choice":"required"}',
+    ],
 )
 def test_websocket_invalid_event_reports_error_and_connection_remains_usable(invalid):
     bridge = FakeBridge()

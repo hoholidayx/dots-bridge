@@ -7,7 +7,7 @@ from .config import Settings
 from .errors import BridgeError
 from .models import ReceivedMessage
 
-__version__ = "0.7.3"
+__version__ = "0.7.4"
 __all__ = [
     "AsyncBridgeClient",
     "BridgeClient",
