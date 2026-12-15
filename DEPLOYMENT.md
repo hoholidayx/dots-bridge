@@ -47,7 +47,7 @@ flowchart TB
 - **公网入口**通过 Cloudflare 放行 `/health`、MCP 和 OAuth 路径。Bridge 向 OpenAI 回调地址投递签名 Webhook，Dot 再调用 MCP 工具写入进度、回复、推送或取消。
 - **附件**通过 Bridge 申请短期 URL，Mac 和 Dot 直接与 R2 传输字节。[附件链路](#启用-r2-附件)
 
-可选的 OpenAI 兼容连接器是独立进程，默认监听 `127.0.0.1:8766`。它通过 Bridge 私有 HTTP API 将消息转换成 Chat Completions REST/SSE 或 Responses WebSocket。[连接器用法](README.md#openai-connector)
+可选的 [OpenAI 兼容连接器](#openai-connector) 独立监听 `127.0.0.1:8766`。它使用 Bridge 私有 HTTP API。日常 Orca 工作台和宿主 MCP 可独立运行。
 
 ### VPS 目录
 
@@ -61,6 +61,16 @@ flowchart TB
 三个运行目录各自的 `service` 脚本支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
 
 ## Bridge 安装和更新
+
+**升级前核对运行包与源码。** 2026-12-15 巡检时，VPS 服务使用 `runtime/venv` 的 0.7.2，`source/` 仍停在 `e98ff0d`（0.7.0）。直接在这份旧检出上同步依赖会降级。先核对服务、已安装版本与目标提交，保留可回退的运行包，确认源码已切换至目标版本后再更新环境。
+
+```bash
+cd /root/workspace/dots-bridge
+runtime/service status
+runtime/venv/bin/python -c 'from importlib.metadata import version; print(version("dots-bridge"))'
+git -C source status --short --branch
+git -C source rev-parse --short HEAD
+```
 
 在新 VPS 上以管理员身份运行。先在当前终端设置 `BRIDGE_REPO_URL`。使用项目所支持的 Python 版本和 uv，生产环境按锁文件安装依赖。
 
@@ -82,6 +92,18 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 ```
 
 首次注册时，先把 `https://<PUBLIC_MCP_HOST>/mcp` 添加为 OAuth 自定义 MCP，使用 `bridge.toml` 配置的客户端 ID。把注册页面复制出的完整回调地址写入 `redirect_uri`，重启 Bridge 后完成授权。默认客户端 ID 为 `dots-bridge`，令牌端点认证方式为 `none`，权限范围为 `events:read messages:reply`。
+
+<a id="openai-connector"></a>
+
+### OpenAI 兼容连接器与图片接口
+
+**部署状态（2026-12-15）**　VPS 的 Bridge 仍为 0.7.2。0.7.3 的连接器在 Mac 进程内完成了[正式配置联调](docs/dots-image-and-orca-pi-plan.md#api-acceptance)，未部署常驻进程。图片功能沿用原生附件协议，无需迁移数据库或调整公网路由。
+
+1. **配置**　在运行连接器的机器上安装新版代码和锁定依赖。CLI 读取 `--config` 指定的本地配置，使用 `api_key` 或环境覆盖值 `DOTS_BRIDGE_API_KEY` 验证调用方并访问 Bridge。宿主 MCP 令牌仅供 `/host/mcp` 使用。若从 Mac 连接 NAS，`--url` 填私网 HTTPS 根地址，确保 Python 同时信任 NAS 证书与 R2 的公网证书。
+2. **附件**　确认 [Bridge 已启用 R2](#启用-r2-附件)、目标订阅有效、Dot 可按顺序查看附件并回传 PNG。连接器直接访问 R2 的签名地址，需要独立的 HTTPS 出站通路。连接器主机无需持有 R2 密钥。
+3. **启用**　在独立的 `dots-bridge connector openai` 启动参数中按需加入 `--chat-images`、`--image-generations`、`--image-edits`，均默认关闭。图片上传请求最大 28 MiB，设置代理时为图片返回和等待留足空间与时间。默认等待 600 秒，Images 的等待时间包含结果下载。
+4. **检查**　确认本机 `GET /health` 返回 `service=dots-bridge-openai`。带 Bearer 调用 `GET /v1/models`，生成或编辑开启时才有 `dots-image`。用[客户端示例](examples/openai_images.py)分别验证所启用的路由。真实测试会发送消息并写入 R2，健康检查和模型列表不会。
+5. **排障与回退**　按[图片错误码](docs/reference.md#image-requests)定位失败阶段。用 `X-Dots-Request-ID` 在 Bridge 私网查询 `GET /api/messages/{request_id}`。先确认原请求，避免重新生图。撤掉相应的开关并重启连接器即可停用该功能，已提交任务仍可在 Bridge 查询。无需重启 VPS 上的 Bridge。
 
 ### 启用 R2 附件
 
@@ -270,8 +292,8 @@ Orca「Dots → 管理 → 云端服务」使用既有私有 Host MCP 连接预�
 
 ### 旧 Mac 数据恢复
 
-Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。远程 MCP 仍使用 `services/runtime/dots-host-mcp/` 内的 `host.token` 和 `nas.crt`。
+Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 和 `nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后检查 Orca profile 的 `tokenFile` 和 `caFile` 是否仍引用旧位置。
 
-切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 Novia 项目内的 `services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
+切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 `/Volumes/WorkSSD/projects/my-services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
 
 需要读取旧记录或恢复旧服务时，可在独立目录检出 `19cf786`，使用备份中的数据库、附件及配置。若需重新迁移旧数据，先确认本地待发和未读均已处理，再用最后已处理回执的 VPS 序号初始化新消费游标。[旧版本的恢复与管理步骤](https://github.com/hoholidayx/dots-bridge/blob/19cf786fb0a3391a232971ae7d3bb1fc3a5eabd9/local-service/README.md#备份与恢复)

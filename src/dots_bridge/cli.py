@@ -61,7 +61,10 @@ def _parser() -> argparse.ArgumentParser:
     connector = command("connector", "Run a client-side protocol connector", remote=True)
     connectors = connector.add_subparsers(dest="connector", required=True)
     openai = command(
-        "openai", "Serve Chat Completions and Responses WebSocket", remote=True, group=connectors
+        "openai",
+        "Serve Chat Completions, optional Images and Responses WebSocket",
+        remote=True,
+        group=connectors,
     )
     openai.add_argument("--host", default="127.0.0.1", help="Connector bind host")
     openai.add_argument(
@@ -69,6 +72,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     openai.add_argument("--channel", default="default")
     openai.add_argument("--subscription-id")
+    openai.add_argument("--chat-images", action="store_true", help="Allow inline Chat images")
+    openai.add_argument("--image-generations", action="store_true", help="Enable image generation")
+    openai.add_argument("--image-edits", action="store_true", help="Enable image editing")
     openai.add_argument(
         "--reply-timeout", type=_number, default=600.0, help="Reply wait seconds (default: 600)"
     )
@@ -201,6 +207,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     channel=args.channel,
                     subscription_id=args.subscription_id,
                     reply_timeout=args.reply_timeout,
+                    chat_images=args.chat_images,
+                    image_generations=args.image_generations,
+                    image_edits=args.image_edits,
                 ),
                 host=args.host,
                 port=args.port,

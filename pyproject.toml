@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dots-bridge"
-version = "0.7.2"
+version = "0.7.3"
 description = "Use OpenAI dots from your own apps: a bridge with a Python client and an OpenAI-compatible API."
 readme = "README.md"
 license = "MIT"
@@ -23,6 +23,8 @@ dependencies = [
   "uvicorn>=0.35,<1",
   "websockets>=15,<18",
   "boto3>=1.36,<2",
+  "pillow>=12.2,<14",
+  "python-multipart>=0.0.26,<1",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -39,7 +41,7 @@ Issues = "https://github.com/uezo/dots-bridge/issues"
 
 [project.optional-dependencies]
 chat = ["prompt-toolkit>=3.0.43,<4"]
-dev = ["pytest>=8", "pytest-asyncio>=1", "ruff>=0.12", "build>=1.2", "prompt-toolkit>=3.0.43,<4"]
+dev = ["openai>=3.8,<4", "pytest>=8", "pytest-asyncio>=1", "ruff>=0.12", "build>=1.2", "prompt-toolkit>=3.0.43,<4"]
 
 [project.scripts]
 dots-bridge = "dots_bridge.cli:main"

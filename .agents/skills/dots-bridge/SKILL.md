@@ -15,6 +15,13 @@ description: 通过已连接的 dots-bridge MCP 处理 Aion 发来的请求和�
 - 调用 `send_to_app(kind="reply", request_id=原请求ID, text=正文, artifact_ids=[...])` 回传最终结果。正文和附件至少提供一项。频道和元数据由 Bridge 从原请求继承。结论是无需处理或任务无法继续时，也用最终回复回传原因。重试时复用原请求 ID、正文和有序附件列表。`reply_status` 为 `replied` 表示最终回复已保存。
 - 后来的请求明确替换同一频道、同一订阅里的旧请求时，可用 `cancel_request(request_id, superseded_by)` 关闭仍未完成的旧请求。`superseded_by` 填实际的新请求 ID。独立请求各自继续并回传各自的结果。关闭 Bridge 请求不会中止 Dot 已经开始的工作。
 
+## OpenAI 兼容接口的图片请求
+
+事件的 `metadata.connector` 为 `openai` 时，按 `metadata.protocol` 处理。事件缺少元数据时可用 `get_message(request_id)` 核对。
+
+- `chat.completions` 有附件时，按 `artifact_ids` 顺序下载查看。正文为空也要处理本轮图片。用文字回复，附件无法读取时明确说明。
+- `images.generations` 根据正文生成图片。`images.edits` 先按顺序下载本轮参考图再编辑。成功时上传一张新的静态 PNG，用原 `request_id` 发送 `kind="reply"` 并附上新附件 ID。避免复用输入 ID、把图片写成链接或另发推送。无法完成时在最终回复中说明原因。
+
 ## 主动推送和定时任务
 
 - 对用户已授权发送给 Aion 的通知、文件或任务结果，调用 `send_to_app(kind="push", idempotency_key=..., text=..., artifact_ids=[...])`。正文和附件至少提供一项，可指定 `channel` 和 JSON 对象 `metadata`，默认频道为 `default`。定时任务可直接推送，无需 `request_id` 或事件订阅。

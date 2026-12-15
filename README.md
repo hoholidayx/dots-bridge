@@ -18,7 +18,7 @@ See the [host MCP tools](docs/reference.md#host-mcp) and the [Novia deployment d
 - **Two-way messaging** — Send requests and receive replies or push messages from dots.
 - **Host MCP** — Use Streamable HTTP to send requests, resume an inbox, and query stored history.
 - **Async callbacks** — Register `@bridge.on_received` handlers and keep sending and receiving independent.
-- **OpenAI-compatible interfaces** — Use Chat Completions REST/SSE and Responses WebSocket clients.
+- **OpenAI-compatible interfaces** — Use Chat Completions REST/SSE, optional image input, generation and editing, and Responses WebSocket clients.
 
 [Quick Start](#quick-start) · [How It Works](#how-it-works) · [Usage](#usage) · [Configuration](#configuration) · [Operations](#operations) · [Technical Reference](docs/reference.md)
 
@@ -337,7 +337,7 @@ Keep the bridge running and start the connector in another terminal:
 dots-bridge connector openai
 ```
 
-This starts only the connector. It listens on `127.0.0.1:8766` by default and serves all three interfaces below.
+This starts only the connector. It listens on `127.0.0.1:8766` and serves the following interfaces by default.
 Authenticate with `api_key` from `bridge.toml`.
 
 | Interface | Endpoint | Receives |
@@ -348,8 +348,37 @@ Authenticate with `api_key` from `bridge.toml`.
 
 **Only the latest `role="user"` message is sent to dots, even if you supply conversation history.**
 Conversation context stays with dots. `previous_response_id` is optional and ignored.
-This interface supports text conversations; system/developer messages and generation settings are not forwarded.
+Chat and WebSocket return text. System/developer messages and generation settings are not forwarded.
 See the [protocol reference](docs/reference.md#openai-compatible-protocol) for the compatibility scope.
+
+#### Optional images
+
+Configure [private R2 storage](docs/reference.md#attachments-and-final-sends) on the Bridge. Check that your dot can read the attachments and return a single PNG attachment for an Images task. Enable only the features you need when starting the connector.
+
+```sh
+dots-bridge connector openai --chat-images --image-generations --image-edits
+```
+
+| Flag | API | Result |
+| --- | --- | --- |
+| `--chat-images` | Chat Completions with inline Base64 `image_url` parts, with or without text | Text, including progress when streamed |
+| `--image-generations` | `POST /v1/images/generations` with a JSON prompt | One PNG in `data[0].b64_json` |
+| `--image-edits` | `POST /v1/images/edits` with a multipart prompt and ordered references | One PNG in `data[0].b64_json` |
+
+Chat and edits accept up to four static PNG, JPEG or WebP images, 20 MiB combined, 25 megapixels each, in a 28 MiB request. For image-only Chat, the dot may ask what to do. Include a question for a specific task such as reading text. The connector never fetches remote image URLs. The Images model alias is `dots-image`. The dot chooses how to produce the result.
+
+With the official Python client installed and `DOTS_BRIDGE_API_KEY` set, try the [image example](examples/openai_images.py) from this repository.
+
+```sh
+python examples/openai_images.py chat first.png second.jpg --stream --prompt "Compare these images"
+python examples/openai_images.py chat first.png
+python examples/openai_images.py generate --prompt "Draw a blue circle and attach a PNG" --output circle.png
+python examples/openai_images.py edit circle.png --prompt "Make the circle red and attach a PNG" --output red.png
+```
+
+Images returns only the PNG when the dot also sends text. A text-only answer, a question or a reply containing only non-image files returns HTTP 502 (`image_missing`). The error explains what the dot returned and where to read the original reply on the Bridge.
+
+For a retry, pass the original printed key with `--key` and keep the request unchanged. If you have a request ID, check the original reply and attachments on the Bridge first. See [image options, dot instructions and recovery](docs/reference.md#image-requests).
 
 #### Call Chat Completions
 
@@ -479,13 +508,14 @@ See the [HTTP API reference](docs/reference.md#http-api) for authentication, pay
 | [examples/chat.py](examples/chat.py) | Interactive chat connected directly to the bridge |
 | [examples/send_message.py](examples/send_message.py) | Async submission and message callbacks |
 | [examples/openai_client.py](examples/openai_client.py) | REST, SSE, and WebSocket chat using the official OpenAI SDK |
+| [examples/openai_images.py](examples/openai_images.py) | Image-only and mixed Chat, PNG generation and reference-based edits using the official SDK |
 | [examples/websocket_push.py](examples/websocket_push.py) | Receive and acknowledge push messages with a raw WebSocket |
 | [examples/app.py](examples/app.py) | Run the bridge as an ASGI application |
 | [examples/embedded.py](examples/embedded.py) | Receive callbacks inside the server process |
 
 `chat.py` and `send_message.py` share the `example-app` consumer, so running them in sequence preserves the processing position.
 To run them simultaneously, change the chat's `--consumer-id`. The OpenAI example's WebSocket mode defaults to `example-openai`.
-Interactive examples read `bridge.toml` from the repository root by default. Use `--config` to select another file.
+Interactive chat examples read `bridge.toml` from the repository root by default. Use `--config` to select another file. The image example reads `DOTS_BRIDGE_API_KEY` and accepts `--base-url`.
 
 <a id="configuration"></a>
 
@@ -620,7 +650,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.6.0-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.7.3-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

@@ -1,4 +1,4 @@
-"""Text-only OpenAI-compatible endpoints backed by the bridge's public HTTP client.
+"""OpenAI-compatible endpoints backed by the bridge's public HTTP client.
 
 This is a separate ASGI application. It does not mount or operate the MCP server,
 open its database, or call the OpenAI API.
@@ -14,12 +14,12 @@ import re
 import secrets
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from anyio import CancelScope
+from anyio import CancelScope, to_thread
 from starlette.applications import Starlette
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, StreamingResponse
@@ -29,6 +29,17 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..client import AsyncBridgeClient, ReplyTimeoutError, RequestCancelledError, _positive
 from ..errors import BridgeError
 from ..models import MessageInput
+from ._image_inputs import (
+    IMAGE_BODY_BYTES,
+    IMAGE_MODEL,
+    InputImage,
+    bounded_body,
+    decode_chat_images,
+    edit_input,
+    has_inline_image,
+    image_prompt,
+)
+from ._image_storage import ImageStorage
 from ._openai_protocol import (
     ProtocolError,
     ResponseEventStream,
@@ -95,9 +106,10 @@ def _reject_constant(value: str) -> None:
     raise ValueError("Non-finite JSON number")
 
 
-def _parse_json(raw: str | bytes) -> dict[str, Any]:
-    if len(raw.encode() if isinstance(raw, str) else raw) > MAX_REQUEST_BYTES:
-        raise ProtocolError("Request body exceeds 300 KiB.", status_code=413)
+def _parse_json(raw: str | bytes | bytearray, limit: int = MAX_REQUEST_BYTES) -> dict[str, Any]:
+    size = len(raw.encode() if isinstance(raw, str) else raw)
+    if size > limit:
+        raise ProtocolError("Request body too large.", status_code=413)
     try:
         result = json.loads(raw, parse_constant=_reject_constant)
     except (ValueError, UnicodeError, RecursionError):
@@ -107,13 +119,32 @@ def _parse_json(raw: str | bytes) -> dict[str, Any]:
     return result
 
 
-async def _read_json(request: Request) -> dict[str, Any]:
+async def _read_json(request: Request, limit: int = MAX_REQUEST_BYTES) -> dict[str, Any]:
     body = bytearray()
-    async for chunk in request.stream():
+    async for chunk in bounded_body(request, limit):
         body.extend(chunk)
-        if len(body) > MAX_REQUEST_BYTES:
-            raise ProtocolError("Request body exceeds 300 KiB.", status_code=413)
-    return _parse_json(bytes(body))
+    if len(body) <= MAX_REQUEST_BYTES:
+        return _parse_json(body)
+    payload = await to_thread.run_sync(_parse_json, body, limit)
+    # The larger Chat budget is for inline images, including those in ignored history.
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not any(
+        has_inline_image(part)
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+    ):
+        raise ProtocolError("Text request exceeds 300 KiB.", status_code=413)
+    return payload
+
+
+def _chat_reply(text: str, artifacts: list[str], request_id: str) -> str:
+    if text or not artifacts:
+        return text
+    return (
+        f"Dots returned {len(artifacts)} attachment(s) without text. "
+        f"Retrieve reply_artifact_ids via GET /api/messages/{request_id} on the bridge."
+    )
 
 
 def _authorize(connection: HTTPConnection, api_key: str) -> None:
@@ -268,12 +299,18 @@ def create_openai_connector(
     reply_timeout: float = 600,
     model: str = "dots",
     client: AsyncBridgeClient | None = None,
+    chat_images: bool = False,
+    image_generations: bool = False,
+    image_edits: bool = False,
+    storage_transport: httpx.AsyncBaseTransport | None = None,
 ) -> Starlette:
     """Create a separately served OpenAI-compatible bridge client.
 
     ``api_key`` authenticates this connector and its upstream bridge requests.
     A supplied client remains owned by its caller. Replies are read by request
     ID. Opt-in WebSocket push uses a separate, explicitly acknowledged consumer.
+    Image features are independently opt-in. A supplied storage transport
+    remains caller-owned and receives only signed R2 requests.
     """
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key must be a nonempty string")
@@ -285,14 +322,25 @@ def create_openai_connector(
     reply_timeout = _positive(reply_timeout, "reply_timeout")
     MessageInput(text="validate", channel=channel, subscription_id=subscription_id)
     _model({"model": model}, "dots")
+    if model == IMAGE_MODEL:
+        raise ValueError("dots-image is reserved for Images")
     bridge_client = client if client is not None else AsyncBridgeClient(bridge_url, api_key=api_key)
     push_consumers: set[str] = set()
+    # Bound peak memory during decoding/upload and result retrieval. Never
+    # hold a slot while waiting for Dot: a later request can supersede this one.
+    image_slots = asyncio.Semaphore(2)
+    images_enabled = image_generations or image_edits
+    storage = None
+    if chat_images or images_enabled:
+        storage = ImageStorage(bridge_client, storage_transport or httpx.AsyncHTTPTransport())
 
     @asynccontextmanager
     async def lifespan(app):
         try:
             yield
         finally:
+            if storage is not None and storage_transport is None:
+                await storage.transport.aclose()
             if client is None:
                 await bridge_client.aclose()
 
@@ -301,32 +349,133 @@ def create_openai_connector(
 
     async def models(request: Request):
         _authorize(request, api_key)
+        names = [model, IMAGE_MODEL] if images_enabled else [model]
         return JSONResponse(
             {
                 "object": "list",
-                "data": [{"id": model, "object": "model", "created": 0, "owned_by": "dots-bridge"}],
+                "data": [
+                    {"id": name, "object": "model", "created": 0, "owned_by": "dots-bridge"}
+                    for name in names
+                ],
             }
         )
 
-    async def enqueue(text: str, requested_model: str, protocol: str, key: str | None = None):
+    async def enqueue(
+        text: str,
+        requested_model: str,
+        protocol: str,
+        key: str | None = None,
+        artifact_ids: list[str] | None = None,
+    ):
         result = await bridge_client.send_message(
             text,
             channel=channel,
             subscription_id=subscription_id,
             metadata={"connector": "openai", "protocol": protocol, "model": requested_model},
             idempotency_key=key,
+            **({"artifact_ids": artifact_ids} if artifact_ids else {}),
         )
         request_id = result.get("request_id")
         if not isinstance(request_id, str) or not request_id:
             raise BridgeError("invalid_response", "Bridge did not return a request ID.", 502)
         return request_id
 
-    async def reply(request_id: str) -> str:
-        result = await bridge_client.wait_for_reply(request_id, timeout=reply_timeout)
-        text = result.get("reply")
-        if not isinstance(text, str):
-            raise BridgeError("invalid_response", "Bridge did not return a text reply.", 502)
-        return text
+    async def upload(images: list[InputImage], key: str | None) -> tuple[str | None, list[str]]:
+        if not images:
+            return key, []
+        assert storage is not None
+        key = key or "openai:" + uuid.uuid4().hex
+        return key, await storage.upload(images, key)
+
+    async def wait_connected(request: Request, awaitable):
+        task = asyncio.create_task(awaitable)
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=0.5)
+                if await request.is_disconnected():
+                    return None
+            return await task
+        finally:
+            await _cancel(task)
+
+    async def prepare_chat(request: Request):
+        payload = await _read_json(request, IMAGE_BODY_BYTES if chat_images else MAX_REQUEST_BYTES)
+        _options(payload)
+        requested_model = _model(payload, model)
+        if requested_model == IMAGE_MODEL:
+            raise ProtocolError("Use the Images API for dots-image.", param="model")
+        stream = payload.get("stream", False)
+        if not isinstance(stream, bool):
+            raise ProtocolError("stream must be a boolean.", param="stream")
+        options = payload.get("stream_options")
+        if options is not None and not isinstance(options, dict):
+            raise ProtocolError("stream_options must be an object.", param="stream_options")
+        parts = []
+        text = latest_chat_text(payload, images=parts if chat_images else None)
+        images = await to_thread.run_sync(decode_chat_images, parts) if parts else []
+        return text, requested_model, stream, bool(options and options.get("include_usage")), images
+
+    async def image_result(request_id: str, input_ids: list[str]):
+        assert storage is not None
+        try:
+            async with asyncio.timeout(reply_timeout):
+                result = await bridge_client.wait_for_reply(request_id, timeout=reply_timeout)
+                if result.get("request_id") != request_id:
+                    raise BridgeError("invalid_response", "Reply request ID mismatch.", 502)
+                async with image_slots:
+                    encoded = await storage.result(result, input_ids)
+                    response = await to_thread.run_sync(
+                        JSONResponse, {"created": int(time.time()), "data": [{"b64_json": encoded}]}
+                    )
+                    response.headers["X-Dots-Request-ID"] = request_id
+                    return response
+        except TimeoutError:
+            raise ReplyTimeoutError(request_id) from None
+
+    async def images(request: Request):
+        edit = request.url.path.endswith("/edits")
+        protocol = "images.edits" if edit else "images.generations"
+        started = time.monotonic()
+        request_id = None
+        try:
+            _authorize(request, api_key)
+            key = _idempotency_key(request)
+            input_ids = []
+            if edit:
+                async with image_slots:
+                    prompt, references = await edit_input(request)
+                    key, input_ids = await upload(references, key)
+                    del references
+            else:
+                prompt = image_prompt(await _read_json(request))
+            request_id = await enqueue(prompt, IMAGE_MODEL, protocol, key, input_ids)
+            _log_lifecycle(
+                "request_accepted",
+                protocol=protocol,
+                started=started,
+                reply_timeout=reply_timeout,
+                request_id=request_id,
+            )
+            result = await wait_connected(request, image_result(request_id, input_ids))
+            if result is None:
+                return JSONResponse({}, status_code=499)
+            _log_lifecycle(
+                "final_received",
+                protocol=protocol,
+                started=started,
+                reply_timeout=reply_timeout,
+                request_id=request_id,
+            )
+            return result
+        except (ProtocolError, BridgeError, ReplyTimeoutError, httpx.HTTPError) as error:
+            _log_failure(
+                error,
+                protocol=protocol,
+                started=started,
+                reply_timeout=reply_timeout,
+                request_id=request_id,
+            )
+            return _error_response(error, request_id)
 
     async def completions(request: Request):
         request_id = None
@@ -335,21 +484,16 @@ def create_openai_connector(
         protocol = "chat.completions"
         try:
             _authorize(request, api_key)
-            payload = await _read_json(request)
-            _options(payload)
-            requested_model = _model(payload, model)
-            text = latest_chat_text(payload)
-            stream = payload.get("stream", False)
-            if not isinstance(stream, bool):
-                raise ProtocolError("stream must be a boolean.", param="stream")
+            key = _idempotency_key(request)
+            async with image_slots if chat_images else nullcontext():
+                text, requested_model, stream, include_usage, references = await prepare_chat(
+                    request
+                )
+                key, input_ids = await upload(references, key)
+                del references
             if stream:
                 protocol = "chat.completions.stream"
-            stream_options = payload.get("stream_options")
-            if stream_options is not None and not isinstance(stream_options, dict):
-                raise ProtocolError("stream_options must be an object.", param="stream_options")
-            request_id = await enqueue(
-                text, requested_model, "chat.completions", _idempotency_key(request)
-            )
+            request_id = await enqueue(text, requested_model, "chat.completions", key, input_ids)
             _log_lifecycle(
                 "request_accepted",
                 protocol=protocol,
@@ -366,7 +510,7 @@ def create_openai_connector(
                         completion_id,
                         created,
                         requested_model,
-                        bool(stream_options and stream_options.get("include_usage")),
+                        include_usage,
                         started,
                     ),
                     media_type="text/event-stream",
@@ -376,15 +520,14 @@ def create_openai_connector(
                         "X-Dots-Request-ID": request_id,
                     },
                 )
-            task = asyncio.create_task(reply(request_id))
-            try:
-                while not task.done():
-                    await asyncio.wait({task}, timeout=0.5)
-                    if await request.is_disconnected():
-                        return JSONResponse({}, status_code=499)
-                result = await task
-            finally:
-                await _cancel(task)
+            result = await wait_connected(
+                request, bridge_client.wait_for_reply(request_id, timeout=reply_timeout)
+            )
+            if result is None:
+                return JSONResponse({}, status_code=499)
+            if not isinstance(result.get("reply"), str):
+                raise BridgeError("invalid_response", "Bridge did not return a text reply.", 502)
+            answer = _chat_reply(result["reply"], result.get("reply_artifact_ids", []), request_id)
             _log_lifecycle(
                 "final_received",
                 protocol=protocol,
@@ -394,7 +537,7 @@ def create_openai_connector(
             )
             return JSONResponse(
                 chat_completion(
-                    result, completion_id=completion_id, created=created, model=requested_model
+                    answer, completion_id=completion_id, created=created, model=requested_model
                 ),
                 headers={"X-Dots-Request-ID": request_id},
             )
@@ -462,7 +605,11 @@ def create_openai_connector(
                     request_id=request_id,
                     code="request_cancelled" if message.kind == "cancel" else None,
                 )
-                text = message.text + ("\n\n" if message.kind == "progress" else "")
+                text = message.text
+                if message.kind == "reply":
+                    text = _chat_reply(text, message.artifact_ids, request_id)
+                elif message.kind == "progress":
+                    text += "\n\n"
                 chunks = chat_chunks(
                     text, completion_id=completion_id, created=created, model=requested_model
                 )
@@ -718,13 +865,18 @@ def create_openai_connector(
     async def protocol_error(request, error):
         return _error_response(error)
 
+    routes = [
+        Route("/health", health),
+        Route("/v1/models", models),
+        Route("/v1/chat/completions", completions, methods=["POST"]),
+        WebSocketRoute("/v1/responses", responses),
+    ]
+    if image_generations:
+        routes.append(Route("/v1/images/generations", images, methods=["POST"]))
+    if image_edits:
+        routes.append(Route("/v1/images/edits", images, methods=["POST"]))
     app = Starlette(
-        routes=[
-            Route("/health", health),
-            Route("/v1/models", models),
-            Route("/v1/chat/completions", completions, methods=["POST"]),
-            WebSocketRoute("/v1/responses", responses),
-        ],
+        routes=routes,
         lifespan=lifespan,
         exception_handlers={ProtocolError: protocol_error},
     )

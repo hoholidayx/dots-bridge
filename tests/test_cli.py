@@ -172,6 +172,9 @@ def test_openai_connector_defaults_are_separate_from_bridge_server(config, conne
                 "channel": "default",
                 "subscription_id": None,
                 "reply_timeout": 600.0,
+                "chat_images": False,
+                "image_generations": False,
+                "image_edits": False,
             },
         ),
         (
@@ -212,6 +215,9 @@ def test_openai_connector_passes_explicit_arguments(config, connector_server, op
         "sub_test",
         "--reply-timeout",
         "17.5",
+        "--chat-images",
+        "--image-generations",
+        "--image-edits",
     ]
     assert cli.main(arguments) == 0
     assert seen == [
@@ -223,6 +229,9 @@ def test_openai_connector_passes_explicit_arguments(config, connector_server, op
                 "channel": "chat",
                 "subscription_id": "sub_test",
                 "reply_timeout": 17.5,
+                "chat_images": True,
+                "image_generations": True,
+                "image_edits": True,
             },
         ),
         (

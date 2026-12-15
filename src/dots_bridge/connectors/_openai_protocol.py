@@ -1,4 +1,4 @@
-"""Pure text handling and wire objects for the OpenAI-compatible connector.
+"""Message selection and wire objects for the OpenAI-compatible connector.
 
 The bridge receives only the latest user message. It does not replay the
 caller's conversation history or forward the caller's system instructions.
@@ -49,7 +49,7 @@ def _request(payload: dict[str, Any]) -> None:
         raise ProtocolError("Request body must be a JSON object.")
 
 
-def _text(content: Any, param: str) -> str:
+def _text(content: Any, param: str, *, images: list[tuple[str, Any]] | None = None) -> str:
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
@@ -57,10 +57,17 @@ def _text(content: Any, param: str) -> str:
         for index, part in enumerate(content):
             part_param = f"{param}[{index}]"
             if not isinstance(part, dict):
-                raise ProtocolError("Each content part must be a text object.", param=part_param)
+                raise ProtocolError("Each content part must be an object.", param=part_param)
+            if images is not None and part.get("type") == "image_url":
+                if len(images) == 4:
+                    raise ProtocolError("At most four images are supported.", param=part_param)
+                images.append((f"{part_param}.image_url", part.get("image_url")))
+                continue
             if part.get("type") not in ("text", "input_text"):
                 raise ProtocolError(
-                    "Only text content is supported; image, audio and file inputs are unsupported.",
+                    "Only text and image_url parts are supported."
+                    if images is not None
+                    else "Only text content is supported.",
                     param=f"{part_param}.type",
                 )
             value = part.get("text")
@@ -69,7 +76,9 @@ def _text(content: Any, param: str) -> str:
             pieces.append(value)
         text = "\n".join(pieces)
     else:
-        raise ProtocolError("Content must be a string or a list of text objects.", param=param)
+        raise ProtocolError("Content must be a string or a list of content parts.", param=param)
+    if not text and images:
+        return ""
     if not text.strip():
         raise ProtocolError("The latest user message must contain non-empty text.", param=param)
     if len(text) > 16000:
@@ -85,8 +94,10 @@ def _text(content: Any, param: str) -> str:
     return text
 
 
-def latest_chat_text(payload: dict[str, Any]) -> str:
-    """Extract exactly the latest user message from a Chat Completions request."""
+def latest_chat_text(
+    payload: dict[str, Any], *, images: list[tuple[str, Any]] | None = None
+) -> str:
+    """Extract the latest user text, optionally collecting its ordered image parts."""
     _request(payload)
     messages = payload.get("messages")
     if not isinstance(messages, list) or not messages:
@@ -94,7 +105,7 @@ def latest_chat_text(payload: dict[str, Any]) -> str:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if isinstance(message, dict) and message.get("role") == "user":
-            return _text(message.get("content"), f"messages[{index}].content")
+            return _text(message.get("content"), f"messages[{index}].content", images=images)
     raise ProtocolError("messages must contain a user message.", param="messages")
 
 

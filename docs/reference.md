@@ -43,19 +43,54 @@ Connecting the plugin and subscribing to events are separate steps.
 
 ### Supported behavior
 
-- Supports text input and output. For Chat `messages` and array-form Responses `input`, **only the latest message with `role: user`** is forwarded. String-form `input` is forwarded as supplied.
+- Chat supports text and optional inline image input. WebSocket supports text. For Chat `messages` and array-form Responses `input`, **only the latest message with `role: user`** is forwarded. String-form `input` is forwarded as supplied.
 - Earlier history, system/developer messages, `instructions`, `previous_response_id`, and incoming `response_id` values are neither forwarded nor restored. dots maintains the conversation context.
-- `model` is a name for compatible clients. Other names reach the same dots account and do not select another model. Generation settings such as temperature and token limits are ignored.
-- Images, audio, files, client-supplied tools, structured output, multiple choices, warmup, steering, the Responses HTTP API, and retrieval of stored responses are unsupported. If the latest message is empty or contains non-text content, the connector returns an error instead of sending an earlier request.
+- Chat model names reach the same dot. The name `dots-image` is reserved for Images. Chat settings such as temperature and token limits are ignored.
+- Audio, generic files, client-supplied tools, structured output, multiple choices, warmup, steering, the Responses HTTP API, and retrieval of stored Responses are unsupported. An invalid latest message causes an error without falling back to earlier input.
 - WebSocket supports replies to `response.create` and push messages through the custom `dots.subscribe` extension. Push messages are separate from Responses completion events and require an explicit client ACK to mark them as processed.
 - Regular REST returns only the final answer. SSE and Responses WebSocket also return progress updates. Progress does not complete a request; a final answer or cancellation closes it.
 - Requests already sent to dots continue after a disconnect or wait timeout. You can check their status using the HTTP response's `X-Dots-Request-ID` header, an error's `request_id`, or `metadata.dots_bridge_request_id` in WebSocket completion/failure responses.
 - The connector does not automatically resend requests. HTTP errors include `x-should-retry: false` for the official SDK. To avoid resending after a disconnect, disable automatic retries in your client. For HTTP, you can also retry with the same `Idempotency-Key` header (up to 128 characters).
-- The total input limit is 300 KiB; the latest text forwarded to dots is limited to 16,000 characters. WebSocket accepts up to 16 queued requests in addition to the one being processed. Cross-origin browser access is not allowed.
+- Text requests and WebSocket messages are limited to 300 KiB. The latest text or prompt is limited to 16,000 Unicode code points. WebSocket accepts up to 16 queued requests in addition to the one being processed. Cross-origin browser access is not allowed.
 
 For direct use from Python, `dots_bridge.connectors.create_openai_connector(bridge_url, api_key=...)` returns a Starlette app.
 Serving the connector requires neither the OpenAI SDK nor an OpenAI API key.
 The protocol follows the official [Chat Completions streaming specification](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events) and [Responses WebSocket specification](https://developers.openai.com/api/docs/guides/websocket-mode).
+
+### Image requests
+
+All three flags default to off. The corresponding `create_openai_connector` keywords are `chat_images`, `image_generations` and `image_edits`. Each Images route is registered separately. Enabling either adds `dots-image` to `GET /v1/models`. Disabled routes return 404. The same Bearer key, Origin check, channel and subscription apply. See the [SDK example](../examples/openai_images.py).
+
+| Enabled by | Request format | Behavior |
+| --- | --- | --- |
+| `--chat-images` | `POST /v1/chat/completions`, latest user content array with `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}` | Optional text parts joined with newlines. Image-only requests forward empty text. REST and SSE return text. |
+| `--image-generations` | `POST /v1/images/generations`, JSON with nonblank `prompt` | Wait for the original final reply and return one verified PNG. |
+| `--image-edits` | `POST /v1/images/edits`, multipart with nonblank `prompt` and one to four files under `image` or `image[]` | Preserve reference order. Do not mix field names or repeat scalar options. |
+
+Chat accepts `detail` values `auto`, `low` and `high` for compatibility. They have no effect. The Bridge stores text and ordered attachments separately, so refer to images by number when relative placement matters. Earlier images count toward the body limit but are never decoded or uploaded. Remote URLs, file paths and animation are rejected.
+
+Images accepts only these optional values, which also serve as defaults. Multipart sends the corresponding string values.
+
+```json
+{"model":"dots-image","n":1,"stream":false,"size":"auto","quality":"auto","output_format":"png","response_format":"b64_json"}
+```
+
+Fixed sizes, masks, partial images, result URLs and other unsupported options return 400 before upload. Success returns `{"created":<Unix seconds>,"data":[{"b64_json":"<Base64 PNG>"}]}` and an `X-Dots-Request-ID` header. Both generation and editing check only the final `reply_artifact_ids` for this request. A reference ID cannot serve as an output. For mixed replies, the connector returns the single verified PNG and omits the accompanying text, recognized text/JSON/PDF files, progress and pushes. Use [native attachment retrieval](#attachments-and-final-sends) to read the full reply. Chat returns a retrieval hint when the final reply has only attachments.
+
+A question, Markdown image link or Base64 string in the reply body cannot substitute for an attachment. If the Dot sends no image, HTTP 502 with `error.code="image_missing"` distinguishes text-only replies, non-image attachments and empty replies in `error.message`. The message directs the caller to the original Bridge reply without copying its contents into client exceptions. Use `error.request_id` or `X-Dots-Request-ID` to inspect it. Multiple PNGs, invalid images and download failures have separate error codes.
+
+**Limits and storage.** Enable private R2 on the Bridge. A Chat body containing images or an edit body may be up to 28 MiB including history and multipart overhead. A generation body may be up to 300 KiB. Inputs share 20 MiB across at most four static PNG, JPEG or WebP images. Each image is limited to 25 million pixels. The connector checks the entire batch before uploading the original bytes. It processes at most two image preparation or result retrieval operations concurrently per app instance. Waiting for a dot releases the slot. Result downloads run sequentially per request, up to four attachments of 20 MiB each. Signed transfers use the Bridge's R2 HTTPS grants without redirects or Bridge credentials.
+
+**Dot setup.** Check `metadata.protocol` in the event or via `get_message(request_id)`. For `chat.completions`, read the attachments in order, even if the text is empty. For `images.generations` and `images.edits`, create one PNG, upload it as a new attachment and send a final `send_to_app(kind="reply", request_id=..., artifact_ids=[...])`. If the task fails, give the reason in the final reply. The connector forwards the original prompt unchanged. The model alias does not select a particular generator.
+
+**Retries and errors.** Use a distinct `Idempotency-Key` per logical call and `max_retries=0` in the SDK. An internal key for a reference upload cannot deduplicate a later HTTP request. When submission is uncertain, repeat the exact inputs, order and key. Reusing the key with different message content returns 409. Each reference slot has a stable upload key. An expired grant can be renewed once. A lost conditional PUT response can be retried and the Bridge verifies the object before accepting a message.
+
+| Status | Action |
+| --- | --- |
+| 400 / 413 | Correct the format, unsupported option or size. Invalid input creates no message. |
+| 409 | Check `idempotency_conflict` or `request_cancelled`. Chat has its own [cancellation framing](#chat-completions-sse-and-cancellation). |
+| 502 | Inspect `image_upload_failed`, `image_download_failed`, `image_missing`, `image_count_mismatch` or `image_invalid`. An upload failure creates no message. For output errors, retrieve the original reply on the Bridge. |
+| 504 / disconnect | Waiting stops locally. If the request ID is known, check `GET /api/messages/{request_id}` on the Bridge before retrying. The Images reply timeout includes result retrieval. |
 
 ### Chat Completions: SSE and cancellation
 
