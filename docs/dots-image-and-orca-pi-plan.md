@@ -1,6 +1,6 @@
 # Dots 接入规划 · Orca 的 Pi 插件与 OpenAI 兼容图片接口
 
-**API-1、API-2、API-3 已在 [VPS 0.7.3](../DEPLOYMENT.md#openai-connector) 启用并通过[验收](#api-acceptance)。通用 CLI 默认关闭图片开关。Pi 插件仍处于规划阶段，可独立开发、验收和发布。** 最终接入 Orca 的交付物是一个可安装、可停用的 Pi 扩展。Orca 桌面端、手机端、主机进程和 Pi 核心均保持原样。
+**API-1、API-2、API-3 已从 0.7.3 起在 [VPS](../DEPLOYMENT.md#openai-connector) 启用并通过[验收](#api-acceptance)。通用 CLI 默认关闭图片开关。0.7.4 已上线 Chat 工具兼容。独立 Pi 插件目前只有脚手架，尚未接入消息。** 最终接入 Orca 的交付物是一个可安装、可停用的 Pi 扩展。Orca 桌面端、手机端、主机进程和 Pi 核心均保持原样。
 
 | 工作 | 入口与交付物 | 独立验收环境 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Orca 原生单聊 → Pi 扩展（对话或异步派单）→ Bridge /api/* → 
 
 ## Pi 插件适配 Orca 本轮消息
 
-**模型切换入口。** PI-5 的派单授权和任务回执独立于模型切换，见[异步派单](#异步派单)。本节先说明对话模式，详见 [Pi 插件实施方案](orca-pi-integration.md)。插件拟放入 `integrations/orca-pi/`，通过 `registerProvider` 注册 Dots，按 Bot 开关启用。首版仅支持同一台 Mac 上指定 Bot 的原生个人单聊，手动选择模型。保留 Pi 当前会话和分支，不修改 Orca 受理记录。
+**模型切换入口。** PI-5 的派单授权和任务回执独立于模型切换，见[异步派单](#异步派单)。本节先说明对话模式，详见 [Pi 插件实施方案](orca-pi-integration.md)。模型由 CC Switch 管理，使用标准 `openai-completions`。独立扩展 `pi-dots` 计划通过 `registerProvider` 为指定 Dots Provider 挂接调用处理，按 Bot 开关启用。首版仅支持同一台 Mac 上指定 Bot 的原生个人单聊，手动选择模型。保留 Pi 当前会话和分支，不修改 Orca 受理记录。
 
 ### 裁切规则
 
@@ -88,7 +88,9 @@ Orca 原生单聊 → Pi 扩展（对话或异步派单）→ Bridge /api/* → 
 
 ## OpenAI 兼容图片接口
 
-本节只适用于通用客户端。在现有 Connector 内实现，保持模型别名 `dots` 与 Bearer 鉴权。普通文件、远程取图和客户端工具调用不在本轮。
+本节只适用于通用客户端。在现有 Connector 内实现，保持模型别名 `dots` 与 Bearer 鉴权。普通文件和远程取图不在本轮。
+
+自 0.7.4 起，Chat REST 与 SSE 忽略客户端工具声明、工具选择和工具结果，只转发末条 user 的文本与按序图片，既不执行工具也不返回工具调用。若 Orca 已把交接说明写入这一条 user，Connector 会保留整条。原文核验与工具续轮拦截留给后续 Pi 插件在本机完成。[部署验证与回退](../DEPLOYMENT.md#openai-connector)
 
 ### 实现边界
 

@@ -1,13 +1,13 @@
 # Orca 原生单聊接入 Dots Bridge 的 Pi 扩展设计
 
-**交付物为单独安装的 Pi 扩展，拟放在 `integrations/orca-pi/`。** 在指定 Bot 的原生单聊中，用户能手动从 Qwen 切到 Dots，再切回 Qwen。对话模式只向 Dot 发送可验证的本轮原文及图片。Pi 在原分支保留问答，切回 Qwen 后可以接着讨论。也可留在当前模型，明确委托 Dot [异步处理独立任务](#async-delegation)。
+**独立 Pi 扩展 `pi-dots` 已建立脚手架。以下消息能力均待实现。** 在指定 Bot 的原生单聊中，用户能手动从 Qwen 切到 Dots，再切回 Qwen。对话模式只向 Dot 发送可验证的本轮原文及图片。Pi 在原分支保留问答，切回 Qwen 后可以接着讨论。也可留在当前模型，明确委托 Dot [异步处理独立任务](#async-delegation)。
 
 ## 接入边界与安装
 
 - **Orca 零改动。** 使用当前桌面端、手机端和主机进程已有的 Pi RPC、会话环境与消息展示。只读已提交的 journal 和受控附件，不写 Orca 数据库、不增加 RPC 字段、不注入主机代码、不安装旁路服务。也不修改 Pi 核心。兼容不了的场景明确拒绝或降级显示。
 - **原生 Bridge 直连。** 扩展只调用现有 `/api/*` 及附件授权指定的对象存储。文本需要可用的 Bridge、有效应用凭据和目标 Dot 订阅。图片另需附件存储。收推送另配固定消费者和收件单聊。无需 OpenAI Connector、OpenAI SDK、Chat 或 Images 接口。可独立于[通用 API 工作](dots-image-and-orca-pi-plan.md#api-images)开发、部署及回退。
-- **安装路径。** 打包为带 `index.ts` 入口的 Pi 扩展目录，附清单、依赖、配置样例、测试与安装卸载说明。优先使用目标 Bot 工作区已有的 `.pi/extensions/dots-bridge/` 发现机制，验证实际工作目录、项目扩展信任设置和 RPC 模式下的加载结果。若使用账号级目录，按目标进程的 `PI_CODING_AGENT_DIR` 定位 `extensions/dots-bridge/`，未覆盖时才用默认目录。只选一个安装位置。账号级加载也必须按 workspace 和 Bot 限定生效范围。[Pi 扩展发现](../../../../pi/pi/packages/coding-agent/docs/extensions.md) · [Orca 的 Pi 账号目录](../../../../orca/orca/src/main/pi/rpc/launch/rpc-launch-resolution.ts)
-- **配置与隔离。** 配置指定启用的 Bot 与 workspace、允许的设备、Bridge 原生地址、密钥引用、channel、订阅、超时和可选功能。密钥留在主机私有配置中。将 outbox、inbox 和下载缓存存入插件自己的用户私有目录，不混入 Orca 数据库或 Git。模型目录探测只提供静态模型信息，不开消费者、不发送消息。
+- **安装路径。** `package.json` 的 `pi.extensions` 声明 `./src/index.ts`，随包提供配置样例和安装卸载说明。优先使用目标 Bot 工作区已有的 `.pi/extensions/pi-dots/` 发现机制，验证实际工作目录、项目扩展信任设置和 RPC 模式下的加载结果。若使用账号级目录，按目标进程的 `PI_CODING_AGENT_DIR` 定位 `extensions/pi-dots/`，未覆盖时才用默认目录。只选一个安装位置。账号级加载也必须按 workspace 和 Bot 限定生效范围。[Pi 扩展发现](../../../../pi/pi/packages/coding-agent/docs/extensions.md) · [Orca 的 Pi 账号目录](../../../../orca/orca/src/main/pi/rpc/launch/rpc-launch-resolution.ts)
+- **配置与隔离。** CC Switch 管理模型目录、地址和凭据。扩展引用 Pi 已加载的 Dots 连接，配置启用的 Bot 与 workspace、允许的设备、channel、订阅、超时和可选功能。仅在确认网关映射和授权后使用同一站点的原生路径。将 outbox、inbox 和下载缓存存入插件自己的用户私有目录，不混入 Orca 数据库或 Git。模型目录探测只提供静态模型信息，不开消费者、不发送消息。
 - **停用。** 先停止新外发和消费，再切回原模型，禁用或移除插件并重新加载 Pi。保留未决请求和已确认收件记录。停用不改变原生 Bridge 或通用客户端。
 
 ## 证据范围
@@ -111,7 +111,7 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 ## 同一份 Pi 历史上的模型选择
 
-**手动切换是 MVP。** Orca 的 agent 始终是 Pi。扩展通过 `registerProvider` 注册专用 Dots 模型。Pi RPC 的 `get_available_models` 枚举已加载模型，`set_model` 用 provider 和 modelId 在当前 session 切换。Orca 的模型选项适配器调用这两个命令，手机端通过 `agentSession.setOption` 提交选择。源码已核实这条调用链。指定 Bot 加载扩展后，手机目录能否看到 Dots、首轮能否选中、选项应答和实际执行模型是否一致，仍需真机验收。[Pi RPC](../../../../pi/pi/packages/coding-agent/src/modes/rpc/rpc-mode.ts) · [Orca 模型目录](../../../../orca/orca/src/main/pi/rpc/options/rpc-model-options.ts) · [Orca 选项映射](../../../../orca/orca/src/main/pi/rpc/options/rpc-options.ts) · [手机端选择](../../../../orca/orca/mobile/src/session/native-chat/input/session-options/use-mobile-structured-held-option-picks.ts)
+**手动切换是 MVP。** Orca 的 agent 始终是 Pi。CC Switch 配置专用 Dots Provider 和标准 `openai-completions` 模型。扩展仅通过 `registerProvider` 叠加相同协议的 `streamSimple`，不覆盖模型列表、地址或凭据。移除扩展后，Pi 可通过 0.7.4 的 Chat 接口调用同一模型，但没有本机原文核验。Pi RPC 的 `get_available_models` 枚举已加载模型，`set_model` 用 provider 和 modelId 在当前 session 切换。Orca 的模型选项适配器调用这两个命令，手机端通过 `agentSession.setOption` 提交选择。源码已核实这条调用链。指定 Bot 加载扩展后，手机目录能否看到 Dots、首轮能否选中、选项应答和实际执行模型是否一致，仍需真机验收。[Pi RPC](../../../../pi/pi/packages/coding-agent/src/modes/rpc/rpc-mode.ts) · [Orca 模型目录](../../../../orca/orca/src/main/pi/rpc/options/rpc-model-options.ts) · [Orca 选项映射](../../../../orca/orca/src/main/pi/rpc/options/rpc-options.ts) · [手机端选择](../../../../orca/orca/mobile/src/session/native-chat/input/session-options/use-mobile-structured-held-option-picks.ts)
 
 在同一 Pi session、同一活动分支上，`setModel` 追加 `model_change`，用户与 assistant 消息经 `SessionManager.appendMessage` 写入一份持久 transcript。Qwen → Dots → Qwen 无需另建聊天或复制历史。Dots 的 provider 只投递本轮绑定内容，不发送 Pi 的历史、system prompt、工具定义及结果、技能、摘要或 Orca 前缀，也不把 Dots 文本解释成工具调用。切回 Qwen 后，它照常读取 Pi 当前分支的有效历史，包括 Dots 的问答，并遵循既有压缩策略。各模型的 KV 缓存独立。Dots 自身会话可以有自己的上下文，Bridge 的 `request_id` 用于关联请求和回复，不能据此推断 Dots 与 Pi 的历史同步或隔离。[Pi 会话写入与模型切换](../../../../pi/pi/packages/coding-agent/src/core/agent-session.ts) · [持久会话与分支](../../../../pi/pi/packages/coding-agent/src/core/session-manager.ts)
 
@@ -147,9 +147,9 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 以下是拟建的扩展内部边界，本设计不要求新增服务进程。
 
-| `integrations/orca-pi/` 内的模块 | 职责 |
+| `pi-dots/src/` 内的模块 | 职责 |
 | --- | --- |
-| `index.ts`、`routing.ts` | 在目标 Pi 环境加载模型和 hook，读取启用范围及兼容版本。处理手动选择、重试归属和压缩策略。 |
+| `index.ts`、`routing.ts` | 在目标 Pi 环境识别已配置的模型并加载 hook，读取启用范围及兼容版本。处理手动选择、重试归属和压缩策略。 |
 | `journal.ts`、`binding.ts` | 只读查询目标会话，按版本解码来源、handover 和队列，关联一次 input 与一次调用，处理取消和分支失效。 |
 | `attachments.ts` | 解析受管和临时引用，验证同轮图像并拒绝不支持的文件，输出有序、可重复读取的字节清单。 |
 | `outbox.ts` | 持久保存消息键、上传参数与 IDs、冻结的请求体、Bridge 请求及 Pi 回复归属，负责并发认领和恢复。 |
@@ -163,7 +163,7 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 ## 实施阶段与验收
 
-按[总计划](dots-image-and-orca-pi-plan.md#交付计划)分步交付。以下均为待验证项。全程关闭 Dots 的 Connector。测试中断言插件不请求 `/v1/*`，其他模型沿用原配置。模拟对象存储仅接收授权的上传下载。
+按[总计划](dots-image-and-orca-pi-plan.md#交付计划)分步交付。以下为待验证项。增强路径关闭 Dots 的 Connector，断言插件只请求原生接口。移除插件后再开启 Connector，验证相同模型配置可通过 `/v1/chat/completions` 发起标准请求。两种模式下其他模型都沿用原配置。模拟对象存储仅接收授权的上传下载。
 
 | 里程碑 | 实施任务与放行条件 |
 | --- | --- |

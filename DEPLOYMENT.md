@@ -109,7 +109,11 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ### OpenAI 兼容连接器与图片接口
 
-**2026-12-15 已部署**　Bridge 与连接器共用 `runtime/venv` 的 0.7.3（应用提交 `4aeca65`），各自有独立的 PID、日志和管理命令。图片能力复用原生附件协议，未迁移数据库。常规 CLI 三个图片开关默认关闭，VPS [管理脚本](scripts/vps-openai-service.py)通过应用工厂显式开启 Chat 看图、生成和编辑。沿用 Chat REST/SSE、模型列表和已有的 Responses WebSocket。
+**2026-12-15 已部署**　Bridge 与连接器共用 `runtime/venv` 的 0.7.4（应用提交 `466e0f0`），各自有独立的 PID、日志和管理命令。图片能力复用原生附件协议，未迁移数据库。常规 CLI 三个图片开关默认关闭，VPS [管理脚本](scripts/vps-openai-service.py)通过应用工厂显式开启 Chat 看图、生成和编辑。沿用 Chat REST/SSE、模型列表和已有的 Responses WebSocket。
+
+**0.7.4 Chat 工具兼容。** REST 和 SSE 忽略客户端工具声明、工具选择及工具结果，只转发最后一条 user 的文字和有序图片。若客户端在同一条 user 中插入额外文本，Connector 会保留。Images 和 Responses WebSocket 行为不变。
+
+**升级核验。** 用锁文件构建候选环境，核对 23 个 Python 文件及全部依赖。切换前后 SQLite schema 均为 7，完整性检查通过。Pi 1.8.0 在 Mac 上分别以默认 4 个工具和 `--no-tools` 调用本地 Connector，模拟出口各收到一次，正文与参数一致。VPS 服务账户下用已安装包复测 REST/SSE 及工具开关共四种组合，模拟出口一致。通过私网发送带工具、空正文的无投递探针，400 的错误字段从 `tools` 变为 `messages[0].content`。此项只验证校验路径。
 
 ```bash
 cd /root/workspace/dots-bridge
@@ -269,7 +273,7 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 }
 ```
 
-在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.3 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.4 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
 
 Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。排障时使用独立的消费身份，避免推进其他客户端的游标。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
@@ -327,6 +331,14 @@ Orca「Dots → 管理 → 云端服务」使用既有私有 Host MCP 连接预�
 先核对预览的请求、回执和 R2 原件数量。已有上传授权和仍被引用的文件会跳过。迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。`pending_files` 大于零时检查 R2 访问，再用同一编号执行。
 
 ## 备份与恢复
+
+### 0.7.4 回退至 0.7.3
+
+本次备份位于 `runtime/releases/bridge-0.7.4-466e0f0-20261215/`，包含 `venv-0.7.3`、`bridge-before.toml`、`bridge-before.sqlite3` 和原管理脚本。回退仅涉及 VPS 应用包。保留 NAS、Tailscale、现有配置和最新数据库。
+
+1. 确认工作树干净、无在途任务，先停 `runtime/openai-service`，再停 `runtime/service`。另存当前私有配置、数据库和 `runtime/venv`。
+2. 将 `source/` 检出到升级前提交 `cd16422`，将备份中的 `venv-0.7.3` 移至空出的 `runtime/venv`。先启动 Bridge，再启动 Connector。核实包版本、监听端口、两个健康端点和私网模型列表。
+3. 回退后非空工具声明会再次触发 400。恢复 0.7.4 时用同样的停启顺序切回 `466e0f0` 和对应环境。不要用升级前数据库覆盖新回执。
 
 ### 0.7.3 回退
 
