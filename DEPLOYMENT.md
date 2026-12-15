@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    Host["Novia / Pi<br/>MCP 客户端"]
+    Host["可选宿主 MCP 客户端"]
     NAS["NAS Nginx<br/>HTTPS :18766"]
     Client["内网 OpenAI 客户端"]
     R2["Cloudflare R2"]
@@ -54,11 +54,11 @@ flowchart TB
     Mihomo -->|"app.message.created"| Callback
 ```
 
-- **宿主入口**经 NAS HTTPS 和 Tailscale 访问 VPS 的 `/host/mcp`。VPS 持久化发件、回执与消费游标。Novia 上线后补读并确认回执。原生 HTTP 客户端可通过同一私网使用 `/api/*`。[宿主 MCP 接口](docs/reference.md#host-mcp)
+- **宿主入口**经 NAS HTTPS 和 Tailscale 访问 VPS 的 `/host/mcp`。VPS 持久化发件、回执与消费游标。授权客户端可按各自的消费身份补读并确认回执。原生 HTTP 客户端可通过同一私网使用 `/api/*`。[宿主 MCP 接口](docs/reference.md#host-mcp)
 - **公网入口**通过 Cloudflare 放行 `/health`、MCP 和 OAuth 路径。Bridge 向 OpenAI 回调地址投递签名 Webhook，Dot 再调用 MCP 工具写入进度、回复、推送或取消。
 - **附件**通过 Bridge 申请短期 URL，Mac 和 Dot 直接与 R2 传输字节。[附件链路](#启用-r2-附件)
 
-[OpenAI 兼容连接器](#openai-connector) 已在 VPS 启用。内网客户端使用 `https://192.168.31.250:18766/v1`，NAS 沿用原有的客户端地址白名单。Orca 工作台和宿主 MCP 独立运行。
+[OpenAI 兼容连接器](#openai-connector) 已在 VPS 启用。内网客户端使用 `https://192.168.31.250:18766/v1`，NAS 沿用原有的客户端地址白名单。宿主 MCP 仍可独立使用。2026-12-15 已卸载旧 Orca Dots 工作台，移除 Novia 的派单扩展与 Skill，并清除工作台本地数据和备份。新 [Pi 插件及异步派单](docs/orca-pi-integration.md#async-delegation)尚在规划，拟直接访问原生 `/api/*`。
 
 ### VPS 目录
 
@@ -129,7 +129,7 @@ curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8766/health
 
 ```mermaid
 flowchart LR
-    Local["Novia / Pi"]
+    Local["原生附件客户端"]
     Dot["OpenAI Dot"]
     Grant["Bridge 附件服务"]
     R2[("Cloudflare R2<br/>私有桶")]
@@ -178,7 +178,7 @@ ChatGPT 使用公网 `/mcp` 和 OAuth 路径。
 
 ## 应用私有入口
 
-Novia 使用 `https://<NAS_LAN_IP>:18766/host/mcp`。在 VPS 的私有 `bridge.toml` 顶层设置专用 token 的小写 SHA-256 摘要 `host_mcp_token_sha256`，将其放在 `[r2]` 等表之前。客户端使用原始 token。轮换时给客户端发放新 token，更新摘要并重启 Bridge。[宿主 MCP 接口](docs/reference.md#host-mcp)
+宿主 MCP 入口为 `https://<NAS_LAN_IP>:18766/host/mcp`。在 VPS 的私有 `bridge.toml` 顶层设置专用 token 的小写 SHA-256 摘要 `host_mcp_token_sha256`，将其放在 `[r2]` 等表之前。客户端使用原始 token。轮换时给客户端发放新 token，更新摘要并重启 Bridge。[宿主 MCP 接口](docs/reference.md#host-mcp)
 
 在受保护的目录生成宿主 token 和摘要。已有 token 文件时生成命令会退出。
 
@@ -253,7 +253,7 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 
 ### Pi 接入
 
-在 Novia 专用工作目录放置 `.pi/mcp.json`，使用 Pi 原生的远程 MCP 客户端。Pi 加载该文件需要信任此工作目录。将 `host.token` 与 `nas.crt` 保存在受保护的目录，并替换示例中的主机和绝对路径。
+以下为可选的宿主 MCP 排障流程。Novia 当前没有启用旧工作台或派单工具。需要单独验证时，在专用测试工作目录放置 `.pi/mcp.json`，使用 Pi 原生的远程 MCP 客户端。Pi 加载该文件需要信任此工作目录。将 `host.token` 与 `nas.crt` 保存在受保护的目录，并替换示例中的主机和绝对路径。
 
 ```json
 {
@@ -269,9 +269,9 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
 }
 ```
 
-在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建 Novia 会话后用 `/mcp` 核对远端和宿主工具列表（0.7.3 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.3 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
 
-Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。Orca 工作台使用当前 profile 已登记的消费身份。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
+Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。排障时使用独立的消费身份，避免推进其他客户端的游标。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
 ## VPS 的 Mihomo 出口
 
@@ -341,7 +341,7 @@ Orca「Dots → 管理 → 云端服务」使用既有私有 Host MCP 连接预�
 
 ### 旧 Mac 数据恢复
 
-Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 和 `nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后检查 Orca profile 的 `tokenFile` 和 `caFile` 是否仍引用旧位置。
+Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 和 `nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后核对使用这些文件的客户端配置。下列备份属于更早的收件服务，与已清除的 Orca 工作台数据分开。
 
 切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 `/Volumes/WorkSSD/projects/my-services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
 

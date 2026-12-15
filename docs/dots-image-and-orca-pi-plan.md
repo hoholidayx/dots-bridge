@@ -4,13 +4,13 @@
 
 | 工作 | 入口与交付物 | 独立验收环境 |
 | --- | --- | --- |
-| [Pi 插件](orca-pi-integration.md) | 在指定 Bot 的原生单聊中手动切换 Dots。插件核实注入前的原文及本轮图片，直接调用 Bridge 原生接口，处理回复与推送 | 关闭 Dots 的 OpenAI Connector，检查插件只走 Bridge 原生接口，其他模型保持原配置 |
+| [Pi 插件](orca-pi-integration.md) | 在指定 Bot 的原生单聊中手动切换 Dots，或保留当前模型并明确委托 Dot 异步处理任务。插件直连 Bridge，分别处理对话、任务回执和主动推送 | 关闭 Dots 的 OpenAI Connector，检查插件只走 Bridge 原生接口，其他模型保持原配置 |
 | [OpenAI 兼容图片接口](#api-images) | 通用客户端通过 Connector 的 Chat 发图，通过 Images 生成或编辑图片 | 无需安装 Pi 或 Orca，不读取 Orca 数据库，使用官方 SDK 独立验收 |
 
 **共同基础是已有的 Dots Bridge。** 两项工作都沿用原生消息、附件和回执协议。插件不需要 OpenAI SDK、Connector 进程、图片模型别名或图片 API 路由。停用任意一项不影响另一项。现状见[协议参考](reference.md)，图像输出与推送细节见[专项设计](dots-image-output-and-push.md)。
 
 ```text
-Orca 原生单聊 → Pi 扩展 → Bridge /api/* → Dot
+Orca 原生单聊 → Pi 扩展（对话或异步派单）→ Bridge /api/* → Dot
 通用客户端 → OpenAI Connector /v1/* → Bridge /api/* → Dot
 ```
 
@@ -30,13 +30,14 @@ Orca 原生单聊 → Pi 扩展 → Bridge /api/* → Dot
 | PI-2 · 图片输入 | 按受管图片、手机临时图片分别核验来源。走 Bridge 原生上传，缺少证据的来源保持关闭 |
 | PI-3 · 回复图片 | 从原生最终回执下载附件，使用 Mac 绝对路径 Markdown 在一条回答内展示，失败时保留编号 |
 | PI-4 · 主动推送 | 独立消费者收件、持久化、ACK、离线补收。用 Pi 自定义消息显示，手机系统行无法渲染时显示文字与编号 |
+| PI-5 · [异步派单](orca-pi-integration.md#async-delegation) | Novia 保持当前模型，用户点名后用 `dots_delegate` 交办，返回任务编号。用 `dots_result` 查进度和结果。验证原会话通知、重启恢复、重复提交和跨会话隔离 |
 | API-1 · Chat 看图 ✅ | 支持纯图、图文和多图。普通及流式请求均由测试 Dot 验证可读取原图 |
 | API-2 · Images 生成 ✅ | 绘图客户端可从原请求的回复中取得单张 PNG，成功响应不含说明文字 |
 | API-3 · Images 编辑 ✅ | 支持有序参考图，验证输入输出隔离和幂等重试 |
 
 ## Pi 插件适配 Orca 本轮消息
 
-**独立入口。** 详见 [Pi 插件实施方案](orca-pi-integration.md)。插件拟放入 `integrations/orca-pi/`，通过 `registerProvider` 注册 Dots，按 Bot 开关启用。首版仅支持同一台 Mac 上指定 Bot 的原生个人单聊，手动选择模型。保留 Pi 当前会话和分支，不修改 Orca 受理记录。
+**模型切换入口。** PI-5 的派单授权和任务回执独立于模型切换，见[异步派单](#异步派单)。本节先说明对话模式，详见 [Pi 插件实施方案](orca-pi-integration.md)。插件拟放入 `integrations/orca-pi/`，通过 `registerProvider` 注册 Dots，按 Bot 开关启用。首版仅支持同一台 Mac 上指定 Bot 的原生个人单聊，手动选择模型。保留 Pi 当前会话和分支，不修改 Orca 受理记录。
 
 ### 裁切规则
 
@@ -54,7 +55,7 @@ Orca 原生单聊 → Pi 扩展 → Bridge /api/* → Dot
 
 ### 实施顺序
 
-1. **先用夹具验证来源。** 按[现有取证设计](orca-pi-integration.md#如何确定当前用户消息)复核实际 Orca、Pi 版本及 schema。仅在用户选中 Dots 且收到 RPC 用户输入时，依据主机环境定位目标 session、workspace 和 profile，以短只读快照核对当前 epoch、fence、个人来源、设备白名单、受理记录和队列修订。禁止按最新一行或最近时间匹配。
+1. **先用夹具验证来源。** 按[现有取证设计](orca-pi-integration.md#如何确定当前用户消息)复核实际 Orca、Pi 版本及 schema。在对话模式下，用户选中 Dots 且收到 RPC 用户输入时，依据主机环境定位目标 session、workspace 和 profile，以短只读快照核对当前 epoch、fence、个人来源、设备白名单、受理记录和队列修订。禁止按最新一行或最近时间匹配。
 2. **绑定一次输入与一次模型调用。** Pi input 事件缺少可信 Orca 消息 ID。无前缀时逐字匹配，有前缀时必须同时有本次 handover 证据和精确后缀匹配。不能等待可能依赖 hook 返回的 accepted 应答。仅在候选唯一时，把 `(session_id, epoch, message_id)`、图片摘要、Pi 分支和用户条目绑定到本次 provider 调用，调用时再核验。歧义、换分支、撤回或凭条缺失均零外发。仅在插件内部收紧候选范围，不能可靠识别的场景标记为暂不支持。
 3. **先通纯文本切换，再分轨开放图片。** 先验收桌面和 iPhone 首轮。受管图片核对当轮引用、session claim 与受控文件。手机临时图片用本轮 `input.images` 与插件可验证的当轮受控引用核验，禁止扫描临时目录、跟随链接或读取预览 URI。长图切片按实际块计数。纯图不能靠空文本后缀匹配。对缺少证据的轨道保持关闭。
 4. **恢复同一请求。** 为防止上传或投递成功而本地未收到应答导致重复发送，采用[原设计的本地 outbox](orca-pi-integration.md#bridge-原生请求与恢复)。按三元组唯一认领，持久化目标、键、有序附件清单、冻结载荷和请求 ID。提交前再次核验身份和取消状态。未知送达时仅在原轮仍有效时原样重试，已知 ID 时按请求恢复。Pi abort 后停止提交和回填，不为模拟取消创建替代请求。
@@ -73,6 +74,13 @@ Orca 原生单聊 → Pi 扩展 → Bridge /api/* → Dot
 
 - [ ] 按[回图与收件箱设计](dots-image-output-and-push.md)将原请求图片与独立 push 分流。桌面和手机分别验证普通回答的 Markdown 图片。主动推送另测系统行，手机无法渲染时仅显示文字和编号。
 - [ ] 绑定专用消费游标，先持久化再 ACK。验证离线、重启、并发、取消和目标会话变更，防止重复显示、误投和反向触发模型。
+
+### 异步派单
+
+旧 Orca Dots 工作台与 Novia 的配套 Pi 扩展、Skill 已于 2026-12-15 移除。PI-5 在同一个新 Pi 插件内独立开关，复用原生客户端与通知逻辑，不恢复侧栏、常驻 worker、旧本地数据库或 Unix socket。无需启用推送或切换模型。
+
+- [ ] 例如用户说“交给 Dots 调研，完成后告诉我”，Novia 取得任务编号后能继续处理其他消息。只有用户明确委托的内容可以外发，禁止把同一轮同时作为 Dots 对话与任务发送。
+- [ ] 按任务对应的 `request_id` 恢复进度与结果。验收同一会话多任务乱序完成、切换会话、离线补查和通知去重。关闭推送时仍可查任务，主动消息不能完成任务。
 
 <a id="api-images"></a>
 
@@ -204,7 +212,7 @@ with OpenAI(
 
 ## 发布与回退
 
-插件与 Connector 图片能力分别配置，默认关闭。插件按 Bot 分别开放纯文本、图片来源、回复预览和主动收件箱。Connector 单独开放 Chat 图片输入、Images 生成和编辑。各自记录版本、实测限制和未覆盖设备。
+插件与 Connector 图片能力分别配置，默认关闭。插件按 Bot 分别开放纯文本、图片来源、回复预览、主动收件箱和异步派单。Connector 单独开放 Chat 图片输入、Images 生成和编辑。各自记录版本、实测限制和未覆盖设备。
 
 回退 Connector 图片能力时停止接收新的图片调用，保留原有文本和已提交请求的查询。回退 Pi 时先停止新认领，保留恢复所需的私有记录并切回原模型。停用期间不重放积压，不把失败输入改投其他模型。清理临时字节和过期记录时遵循现有保留策略。
 

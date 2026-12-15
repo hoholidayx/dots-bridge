@@ -1,6 +1,6 @@
 # Orca 原生单聊接入 Dots Bridge 的 Pi 扩展设计
 
-**交付物为单独安装的 Pi 扩展，拟放在 `integrations/orca-pi/`。** 在指定 Bot 的原生单聊中，用户能手动从 Qwen 切到 Dots，再切回 Qwen。插件只向 Dot 发送可验证的本轮原文及图片。Pi 在原分支保留问答，切回 Qwen 后可以接着讨论。
+**交付物为单独安装的 Pi 扩展，拟放在 `integrations/orca-pi/`。** 在指定 Bot 的原生单聊中，用户能手动从 Qwen 切到 Dots，再切回 Qwen。对话模式只向 Dot 发送可验证的本轮原文及图片。Pi 在原分支保留问答，切回 Qwen 后可以接着讨论。也可留在当前模型，明确委托 Dot [异步处理独立任务](#async-delegation)。
 
 ## 接入边界与安装
 
@@ -65,7 +65,7 @@ Orca 在结构化子进程启动时注入 `ORCA_AGENT_SESSION_ID` 和 `ORCA_STRU
 
 ### 从 input 到 provider 的关联规则
 
-1. **圈定可能的派发。** 手动模式下，Qwen 输入直接继续。只有目标会话已选 Dots 且实际收到 `input.source='rpc'` 时才取证。在同一短快照内核对活动 epoch、当前 fence、该尝试的受理及 handover 证据，例如 `facts_json.handover` 的 fence 和交付位置。`pending` 仍可参与核对。排队消息还要从 `admission_family_id` 追到 `journal_queue_cards`，核对单卡的修订、状态和 `consumedAs`。辨认编辑、撤回、已结束、旧代次及 `facts_json.admission.batchMessageIds` 所示的多卡合并。如果一条来源不明或已取消的派发也可能产生眼前的 input，就有歧义。
+1. **圈定可能的派发。** 对话模式仅在已选 Dots 且实际收到 `input.source='rpc'` 时取证。启用 PI-5 后，常规模型下的 RPC 用户轮也可在本机保留仅本轮有效的输入绑定，供派单工具复核。普通对话照常继续，绑定本身没有外发权限。在同一短快照内核对活动 epoch、当前 fence、该尝试的受理及 handover 证据，例如 `facts_json.handover` 的 fence 和交付位置。`pending` 仍可参与核对。排队消息还要从 `admission_family_id` 追到 `journal_queue_cards`，核对单卡的修订、状态和 `consumedAs`。辨认编辑、撤回、已结束、旧代次及 `facts_json.admission.batchMessageIds` 所示的多卡合并。如果一条来源不明或已取消的派发也可能产生眼前的 input，就有歧义。
 2. **逐字核对。** 按该版 `preparePiRpcPrompt` 的规则，将原始 body 中非空 text blocks 保序、以换行连接为 `T`。无前缀时验证 `input.text === T`。有前缀时，仅在该次派发有匹配的 handover 证据、属于已知前置形态且 `input.text.endsWith(T)` 精确成立时接受。保留空格、换行、Unicode 及用户自己写的标记。不得靠分隔符、宽泛正则、trim 或截取最后一段恢复原文。附件占位按下一节单独解析。纯附件时空后缀毫无区分力，必须以同轮附件及派发证据完成关联。[原始 blocks 与前置边界](../../../../orca/orca/src/main/native-chat/agent-session-wire/delivery/structured-agent-session-handover-dispatch.ts) · [Pi 帧构造](../../../../orca/orca/src/main/pi/rpc/prompts/rpc-prompt.ts)
 3. **只认领一条。** 同时满足来源、正文、handover、队列及附件证据，且仅有一个可能的消息身份，才建立绑定。允许用序号或游标缩小读取范围，边界不能排除其他可能候选时停发。禁止按最新行、最大序号、时间最接近或游标后的第一条认领，禁止把游标后的积压批量消费。只可在有限时间内重读可能已提交的证据。相同正文并发、后缀相互包含、取消与迟到输入交错、重试归属未知、stale fence 或 epoch 变化无法消歧时，上传和消息提交均为零。
 4. **把绑定交给本次模型调用。** hook 保留候选并让 Pi 继续处理输入。到实际用户轮，再将 Orca 的 `(session_id, epoch, message_id)`、有序附件摘要与 Pi session、分支和新接纳的用户条目绑定。可在请求期 `context` 的内存副本上用对象身份（如 `WeakMap`）关联一次性调用凭条，由专用 provider 在 `streamSimple` 入口核销。此交接须用 1.8.0 夹具验证，复制丢失关联、排队合流、模型切换或分支变化一律拒发。禁止用全局“最近一次 input”槽位。Pi 的 input runner 会捕获 hook 异常，因此 provider 必须独立检查凭条、活动代次及取消信号。没有已绑定当轮就返回本地错误，不回落到 Pi prompt、历史末条、OpenAI 入口或另一模型。[Pi 输入与请求期接口](../../../../pi/pi/packages/coding-agent/src/core/extensions/types.ts) · [hook 调用和异常处理](../../../../pi/pi/packages/coding-agent/src/core/extensions/runner.ts)
@@ -113,9 +113,33 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 
 在同一 Pi session、同一活动分支上，`setModel` 追加 `model_change`，用户与 assistant 消息经 `SessionManager.appendMessage` 写入一份持久 transcript。Qwen → Dots → Qwen 无需另建聊天或复制历史。Dots 的 provider 只投递本轮绑定内容，不发送 Pi 的历史、system prompt、工具定义及结果、技能、摘要或 Orca 前缀，也不把 Dots 文本解释成工具调用。切回 Qwen 后，它照常读取 Pi 当前分支的有效历史，包括 Dots 的问答，并遵循既有压缩策略。各模型的 KV 缓存独立。Dots 自身会话可以有自己的上下文，Bridge 的 `request_id` 用于关联请求和回复，不能据此推断 Dots 与 Pi 的历史同步或隔离。[Pi 会话写入与模型切换](../../../../pi/pi/packages/coding-agent/src/core/agent-session.ts) · [持久会话与分支](../../../../pi/pi/packages/coding-agent/src/core/session-manager.ts)
 
-**只做手动选择。** 本期不注册虚拟模型。只有带有效用户轮绑定的 Dots 调用可以新建消息。重试只能恢复同一请求，工具续轮、直接调用、预热、摘要和压缩均不能新建 Dots 请求。
+**模型只做手动选择。** 本期不注册虚拟模型。只有带有效用户轮绑定的 Dots provider 调用可以新建对话消息。重试只能恢复同一请求，工具续轮、直接调用、预热、摘要和压缩均不能新建 Dots 对话请求。派单使用下述独立授权和提交路径。
 
 **压缩有独立的触发点。** Pi 会在请求准备时用会话投影和物理模型窗口检查阈值。回复后还会按产生回复的模型检查窗口及溢出。只过滤 provider payload 无法禁用或重定向压缩。设计上将 Dots 的单轮输入限额落实在原生 payload 校验中。在 Dots 轮的 `session_before_compact` 对其小窗口引起的提前自动压缩返回取消，并覆盖回复后的检查时段。手动请求压缩或带摘要的分支切换，通过 `session_before_compact`、`session_before_tree` 改用获准的常规模型生成摘要，MVP 可明确取消并提示切回 Qwen。其他直接调用及缓存预热没有发送资格。Qwen 正常阈值达到时继续使用原策略。必须在长历史夹具中验证切换前后及失败重试，未能可靠隔离时关闭相应的 Dots 路径。[Pi 阈值与摘要调用](../../../../pi/pi/packages/coding-agent/src/core/agent-session.ts) · [压缩设置与模型覆盖项](../../../../pi/pi/packages/coding-agent/docs/compaction.md)
+
+<a id="async-delegation"></a>
+
+## PI-5 异步派单
+
+**计划中。** 2026-12-15 已卸载旧 Orca 工作台，并移除 Novia 的旧扩展和 Skill。新插件沿用两个工具名，直接访问 [Bridge 原生 HTTP 路由](reference.md)。不启动旧 worker，不读取旧任务库，不依赖宿主 MCP、OpenAI Connector 或推送消费者。首版支持文本派单与结果附件，模型选择保持不变。
+
+| 操作 | 行为 |
+| --- | --- |
+| `dots_delegate({text, title?})` | 在启用派单的 Novia 单聊中，用户明确要求交给 Dot 时提交。正文最多 16,000 字符，标题仅供本地识别。返回 `task_id` 和当前状态，收到 Bridge 的 202 后标为已入队。Pi 可继续本轮，不等待 Dot 完成 |
+| `dots_result({task_id})` | 核验原会话归属，再查询已关联的请求。返回当前状态、进度、最终正文、有序附件 ID 或失败原因。允许重复查询，查询永远不新建请求 |
+| 终态通知 | 原会话空闲后用 `pi.sendMessage` 显示 `dots.task`、任务编号及状态，设置 `display: true` 和 `triggerTurn: false`。不自动发起模型回合。结果按需查询，附件沿用已验收的预览与下载流程 |
+
+### 授权与任务归属
+
+1. 仅在已绑定的个人单聊开放工具。对派单也核验本轮受理记录，允许 Novia 在常规模型下发起。例如“交给 Dots 调研 A 的兼容性”可将“调研 A 的兼容性”作为本轮任务正文。模型改写任务或增加上下文时，先向用户展示实际待发文本并取得确认，将确认轮与待发正文摘要及目标绑定。无法验证委托或正文范围时停止。禁止自动转发完整历史、工具输出、系统注入或未授权附件。
+2. 为避免模型重试改换工具调用 ID 后重复派单，在 Bot 和工作区内沿用对话 outbox 的 `(session_id, epoch, message_id)` 唯一键，记录原分支和授权范围。首版每条授权只交办一项任务。复用 outbox 事务，阻止同一轮又由 provider 直发。生成本地 `task_id` 和稳定的派单幂等键，先保存冻结载荷，再提交 `POST /api/messages`。重入返回原任务，载荷变化则拒绝。后续同文的新授权可建立新任务。
+3. 将返回的 `request_id` 与本地任务绑定。202 只证明已入队。提交响应丢失时返回原任务编号和待核实状态，仅在授权仍有效时使用原键和原载荷恢复提交。已知请求 ID 后只读查询。停止本地等待不宣称远端取消。取消、过期、失败及记录已清理须分别提示，不自动重派。
+
+### 收件、离线和回退
+
+- **按请求查任务。** 用 `GET /api/messages/{request_id}` 检查状态，按需用 `GET /api/messages/{request_id}/responses?after=<sequence>` 补进度和终态。按请求保存进度位置。凭本地绑定路由，禁止跨会话查阅或根据外部正文指定收件人。PI-4 只消费独立推送，两个入口复用显示、去重和附件逻辑，各自维护读取位置。
+- **只通知原会话。** 扩展离线时不运行轮询，Bridge 按保留策略保存结果。原会话恢复后补查未决请求。忙时排队，切换模型不改变归属。切换分支、重置 epoch 或身份失效时暂停通知，不转投当前窗口。以任务和终态生成稳定的投递键，写入前记账，恢复时对照 Pi 历史。无法确认是否写入时保留查询入口，避免重复通知。无法证明投递目标时仅支持手动查询。
+- **分开停用。** 停止新派单时保留原任务查询。完全停用插件时停止轮询与通知，保留已提交任务的恢复记录。再次启用只恢复原任务，不重发历史内容。
 
 ## 模块与启停
 
@@ -127,10 +151,11 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 | `journal.ts`、`binding.ts` | 只读查询目标会话，按版本解码来源、handover 和队列，关联一次 input 与一次调用，处理取消和分支失效。 |
 | `attachments.ts` | 解析受管和临时引用，验证同轮图像并拒绝不支持的文件，输出有序、可重复读取的字节清单。 |
 | `outbox.ts` | 持久保存消息键、上传参数与 IDs、冻结的请求体、Bridge 请求及 Pi 回复归属，负责并发认领和恢复。 |
+| `delegation.ts` | 注册派单与查询工具，核验授权，维护任务和原会话、Bridge 请求的映射，按请求补查并提交终态通知。 |
 | `inbox.ts`、`display.ts` | 独立消费回执、去重、确认和恢复。构造纯文字通知或带预览的自定义消息，核对显示目标与历史记录。 |
 | `native-client.ts`、`provider.ts` | 向 Bridge 申请上传授权，向对象存储传送字节，提交消息并按请求查询。provider 消费本次绑定，将最终文本或终止错误转换为 Pi 的标准流事件。Bridge 和 store 继续负责服务端投递、完成、取消及去重。 |
 
-按 Bot 配置总开关，默认关闭。按里程碑开放手动纯文本、已验收的图片来源、回复预览和推送。启用前匹配 Orca/Pi 版本、DB 的 `user_version` 与所需列、来源和 block 形状、Bridge 原生协议。此版 Orca 的 domain schema 版本为 2，源码允许在不增加该值的情况下新增列。仅看版本号不足以证明兼容。未知来源、缺列、协议变更、目录探测进程缺少会话绑定，均不能触发网络发送。[Orca schema 迁移](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-domain-migrations.ts)
+按 Bot 配置总开关，默认关闭。按里程碑开放手动纯文本、已验收的图片来源、回复预览、推送和异步派单。启用前匹配 Orca/Pi 版本、DB 的 `user_version` 与所需列、来源和 block 形状、Bridge 原生协议。此版 Orca 的 domain schema 版本为 2，源码允许在不增加该值的情况下新增列。仅看版本号不足以证明兼容。未知来源、缺列、协议变更、目录探测进程缺少会话绑定，均不能触发网络发送。[Orca schema 迁移](../../../../orca/orca/src/main/native-chat/agent-session-journal/database/journal-domain-migrations.ts)
 
 回退时先停止新认领，使未发凭条失效并保留已提交请求的恢复记录，再显式选择 Qwen 或停用扩展。恢复 session 时重新核对实际选择。升级中断的请求沿用原目标、键和序列化格式。停用期间不自动重放积压，也不把失败的 Dots 输入改投其他模型。诊断只记录阶段、拒绝原因、计数和本机脱敏关联值，省略正文、附件内容、本地路径、设备标识、签名 URL 和鉴权材料。
 
@@ -145,8 +170,9 @@ Orca 将支持的本地 `image-ref` 验证后编码为 Pi 的 `images`。扩展�
 | PI-2 · 图片输入 | 独立走原生上传与有序附件 ID。分别验收桌面与手机的图片来源，缺少证据时只关闭该来源。未启用图片时收到带图请求也必须整轮提示 |
 | PI-3 · 回图 | 验证原生最终回执、Mac 绝对路径 Markdown、同一条回答内的多图及失效恢复 |
 | PI-4 · 推送 | 启用独立消费者，验证空闲、忙碌、切模型、离线补收及历史去重。手机系统行不支持图片时稳定展示文字和编号即可 |
+| PI-5 · 异步派单 | 在推送关闭、旧工作台未安装时，验证派单后主会话能继续。覆盖未授权零投递、同轮双发拦截、丢 202 后更换工具调用 ID 重试、并发乱序、跨会话拒查、离线恢复、纯附件回复及终态只通知一次。推送开启后再验证 push 不结束任务、任务不写入推送会话 |
 
-PI-3 和 PI-4 的展示与恢复用例见[回图及主动消息设计](dots-image-output-and-push.md#pi-display)。以下为跨里程碑回归清单。
+PI-3、PI-4 和 PI-5 共用的展示与恢复用例见[回图及主动消息设计](dots-image-output-and-push.md#pi-display)。以下为跨里程碑回归清单。
 
 | 场景 | 通过条件 |
 | --- | --- |

@@ -227,7 +227,7 @@ SSE and WebSocket deliver complete messages sent through the tools, rather than 
 
 ### Host MCP
 
-Configure a dedicated host token digest to enable Streamable HTTP at `/host/mcp`. Use the raw token as a Bearer credential in the client. Novia reaches the VPS through NAS HTTPS and Tailscale. Keep the same `consumer_id` and channel to resume the inbox after reconnecting. [Tool contracts](docs/reference.md#host-mcp) · [Pi setup](DEPLOYMENT.md#pi-接入)
+Configure a dedicated host token digest to enable Streamable HTTP at `/host/mcp`. Use the raw token as a Bearer credential in the client. Host MCP clients reach the VPS through NAS HTTPS and Tailscale. Keep the same `consumer_id` and channel to resume the inbox after reconnecting. [Tool contracts](docs/reference.md#host-mcp) · [Pi setup](DEPLOYMENT.md#pi-接入)
 
 ### Python: send and receive independently
 
