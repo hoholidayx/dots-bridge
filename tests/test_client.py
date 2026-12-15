@@ -21,6 +21,17 @@ def message(*, replied=False, delivery="accepted", reply_status=None):
     }
 
 
+async def test_clients_skip_empty_bearer_headers():
+    def handle(request):
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json={"subscriptions": []})
+
+    with BridgeClient(transport=httpx.MockTransport(handle)) as client:
+        assert client.list_subscriptions() == []
+    async with AsyncBridgeClient(transport=httpx.MockTransport(handle)) as client:
+        assert await client.list_subscriptions() == []
+
+
 def test_sync_ask_posts_once_and_passes_application_fields():
     seen = []
 

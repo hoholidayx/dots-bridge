@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 async def receive(args, api_key):
     async with connect(
         args.url,
-        additional_headers={"Authorization": "Bearer " + api_key},
+        additional_headers={"Authorization": "Bearer " + api_key} if api_key else {},
         max_size=1024 * 1024,
     ) as socket:
         await socket.send(json.dumps({"type": "dots.subscribe", "consumer_id": args.consumer_id}))

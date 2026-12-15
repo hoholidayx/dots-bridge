@@ -441,7 +441,8 @@ async def main(args):
     # Keep the input buffer intact while a push arrives, until all tasks stop.
     with patch_stdout():
         async with AsyncOpenAI(
-            api_key=settings.api_key,
+            # The official SDK requires a nonempty value even on a keyless network.
+            api_key=settings.api_key or "unused",
             base_url=args.url,
             timeout=args.timeout,
             max_retries=0,

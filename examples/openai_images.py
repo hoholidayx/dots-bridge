@@ -75,12 +75,11 @@ def main() -> None:
             parser.error("Images requires --prompt and does not support --stream")
         if args.output.exists():
             parser.error("Choose a new --output path")
-    if not os.environ.get("DOTS_BRIDGE_API_KEY"):
-        parser.error("Set DOTS_BRIDGE_API_KEY to the Bridge key")
 
     with OpenAI(
         base_url=args.base_url,
-        api_key=os.environ["DOTS_BRIDGE_API_KEY"],
+        # The official SDK requires a nonempty value even on a keyless network.
+        api_key=os.environ.get("DOTS_BRIDGE_API_KEY") or "unused",
         max_retries=0,
         timeout=660,
     ) as client:

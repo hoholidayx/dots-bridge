@@ -44,7 +44,7 @@ flowchart TB
         Worker -->|"SOCKS5"| Mihomo
     end
 
-    Host -->|"Streamable HTTP · 专用 token"| NAS
+    Host -->|"Streamable HTTP · HTTPS"| NAS
     Client -->|"HTTPS /v1/*"| NAS
     NAS -->|"/v1/*"| Images
     NAS -->|"/health、/api/*、/host/mcp"| Tailscale
@@ -54,11 +54,11 @@ flowchart TB
     Mihomo -->|"app.message.created"| Callback
 ```
 
-- **宿主入口**经 NAS HTTPS 和 Tailscale 访问 VPS 的 `/host/mcp`。VPS 持久化发件、回执与消费游标。授权客户端可按各自的消费身份补读并确认回执。原生 HTTP 客户端可通过同一私网使用 `/api/*`。[宿主 MCP 接口](docs/reference.md#host-mcp)
+- **宿主入口**经 NAS HTTPS 和 Tailscale 访问 VPS 的 `/host/mcp`。VPS 持久化发件、回执与消费游标。私网客户端可按各自的消费身份补读并确认回执。原生 HTTP 客户端可通过同一私网使用 `/api/*`。[宿主 MCP 接口](docs/reference.md#host-mcp)
 - **公网入口**通过 Cloudflare 放行 `/health`、MCP 和 OAuth 路径。Bridge 向 OpenAI 回调地址投递签名 Webhook，Dot 再调用 MCP 工具写入进度、回复、推送或取消。
 - **附件**通过 Bridge 申请短期 URL，Mac 和 Dot 直接与 R2 传输字节。[附件链路](#启用-r2-附件)
 
-[OpenAI 兼容连接器](#openai-connector) 已在 VPS 启用。内网客户端使用 `https://192.168.31.250:18766/v1`，NAS 沿用原有的客户端地址白名单。宿主 MCP 仍可独立使用。2026-12-15 已卸载旧 Orca Dots 工作台，移除 Novia 的派单扩展与 Skill，并清除工作台本地数据和备份。新 [Pi 插件及异步派单](docs/orca-pi-integration.md#async-delegation)尚在规划，拟直接访问原生 `/api/*`。
+[OpenAI 兼容连接器](#openai-connector) 已在 VPS 启用。内网客户端使用 `https://192.168.31.250:18766/v1`，NAS 不限制客户端源 IP。宿主 MCP 仍可独立使用。2026-12-15 已卸载旧 Orca Dots 工作台，移除 Novia 的派单扩展与 Skill，并清除工作台本地数据和备份。独立验收 Bot 的 pi-dots 已使用原生 `/api/*` 完成桌面文字和双图验收。[异步派单](docs/orca-pi-integration.md#async-delegation)仍在规划。
 
 ### VPS 目录
 
@@ -109,7 +109,13 @@ webhook_proxy_url = "socks5://127.0.0.1:17892"
 
 ### OpenAI 兼容连接器与图片接口
 
-**0.7.5 上线核验（2026-12-15 22:58，UTC+8）。** Bridge 与 OpenAI Connector 在 VPS 共用 [0.7.5 应用包](https://github.com/hoholidayx/dots-bridge/commit/a2598289654401497a01acf0da7733abf1362eda) 和 `runtime/venv`，分别由 `runtime/service`、`runtime/openai-service` 管理。共享入口使用 `pi_compaction="reject"`。Chat 看图、生成、编辑三个开关均保持开启，Mihomo 出口、NAS 与 Tailscale 转发、订阅和数据库配置不变。未部署 pi-dots，也未引入会话隔离。
+**0.7.6 内网免密已上线（2026-12-16）。** VPS 的 Bridge 与 OpenAI Connector 已从 `2746b6c` 上的本地修改构建并安装，未提交版本变更。VPS 的 `source/` 已同步改动，25 个 Python 文件与运行包逐一相符。切换前无在途请求，本次没有新增备份。两个服务均通过独立进程和健康检查。旧版要求非空密钥，回退前需先处理配置兼容性。
+
+- `bridge.toml` 顶层的 `api_key` 和 `host_mcp_token_sha256` 均为空字符串。NAS 保留 HTTPS，移除源 IP 名单，清除转发的 Authorization，VPS 保留 Tailscale Serve。能访问这些私网端口的客户端可直接发送消息、读取历史、获取附件、推进游标和管理订阅。仅 pi-dots 插件检查 Orca 原生单聊、个人输入和会话归属。
+- Mac 经 NAS 访问 `/v1/models`、`/api/subscriptions` 和 `/host/mcp` 的 `tools/list`，无认证头、空值、任意 Bearer 及其他格式均返回 200。模型、目标订阅和 11 个宿主工具可见。NAS 本机经 HTTPS 访问模型列表也返回 200。Responses WebSocket 通过无认证头、空值和任意 Bearer 三种握手检查，均为 101。公网健康和两个 OAuth 发现端点返回 200，三个私网入口在公网均返回 403。Cloudflare、Dot OAuth、Webhook 签名、存储密钥和 R2 授权未改。
+- Bridge 本地通过 838 项测试、Ruff、锁文件检查和构建。Mac 已清空宿主令牌文件，CC Switch 和 Pi 的 Dots Provider 不保存密钥。独立验收 Bot 已更新 pi-dots，新进程能选择 256K 图文模型。此次免密核验未发消息给 Dot，未上传 R2。
+
+**0.7.5 历史核验（2026-12-15 22:58，UTC+8）。** Bridge 与 OpenAI Connector 在 VPS 共用 [0.7.5 应用包](https://github.com/hoholidayx/dots-bridge/commit/a2598289654401497a01acf0da7733abf1362eda) 和 `runtime/venv`，分别由 `runtime/service`、`runtime/openai-service` 管理。共享入口使用 `pi_compaction="reject"`。Chat 看图、生成、编辑三个开关均保持开启，Mihomo 出口、NAS 与 Tailscale 转发、订阅和数据库配置不变。未部署 pi-dots，也未引入会话隔离。
 
 - 本机 Python 3.11、3.12、3.13 隔离环境各通过 834 项回归，Ruff、锁文件校验、独立构建与安装通过。VPS 使用独立可迁移 uv 环境和锁文件，核对 25 个 Python 文件与应用提交逐字节一致。74 个已安装包中只有 dots-bridge 版本变化。以服务账户和模拟上游验证 REST/SSE、带工具及无工具的正常轮次、拒绝续轮、WS 报错后继续接收新轮。
 - 切换时无在途请求，停机备份与上线后的 SQLite 完整性检查通过，schema 保持 7。两个进程在启动终端退出后均能独立运行，回环监听和健康检查正常。Mac 通过 NAS 核对 `dots`、`dots-image` 和宿主 MCP 11 个工具。REST/SSE 拒绝工具续轮。同一 WS 连续两次拒绝非法末项。Pi 1.8 摘要及残缺格式分别返回 400 `pi_compaction_disabled` 和 `ambiguous_pi_summary`。超 300 KiB、未超开图硬上限的坏 JSON 返回 400，普通文本超字节预算返回 413。生成和编辑的非法输入均返回 400。
@@ -133,7 +139,7 @@ curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8766/health
 ```
 
 - **进程与出口**　在 VPS 使用 `runtime/openai-service start|stop|restart|status`。脚本读取 `runtime/bridge.toml`，在独立会话中以 `dots-bridge` 账户运行。进程记录为 `runtime/run/openai-process.json`，日志为 `runtime/logs/openai.log`。连接器只通过回环访问原生 Bridge。R2 签名 PUT/GET 显式使用 Mihomo 的 `http://127.0.0.1:17892`。普通 CLI 的默认传输层不会自动沿用该代理。
-- **内网客户端**　信任 NAS 证书，以 `api_key` 作为 Bearer。宿主 MCP 使用独立的 `host.token`。可用 `GET /v1/models` 检查 `dots`、`dots-image`。NAS 的 `/health` 只检查主服务，连接器本机健康响应另有 `service=dots-bridge-openai`。
+- **内网客户端**　信任 NAS 证书，应用 API、宿主 MCP 和 OpenAI Connector 均无需认证头。可用 `GET /v1/models` 检查 `dots`、`dots-image`。NAS 的 `/health` 只检查主服务，连接器本机健康响应另有 `service=dots-bridge-openai`。
 - **验收**　见[正式测试记录](docs/dots-image-and-orca-pi-plan.md#api-acceptance)及[客户端示例](examples/openai_images.py)。图片请求体最多 28 MiB，等待默认 600 秒，Images 包含结果下载。真实调用会发送消息并写入 R2，健康检查与模型列表不会。
 - **恢复**　生成、编辑只返回一张 PNG 的 Base64。遇到 `502 image_missing` 或 504，先凭 `X-Dots-Request-ID` 到私网 Bridge 查询 `GET /api/messages/{request_id}`。断线后提交状态不明时复用原幂等键及载荷。[图片错误码](docs/reference.md#image-requests)
 
@@ -190,14 +196,14 @@ ChatGPT 使用公网 `/mcp` 和 OAuth 路径。
 
 ## 应用私有入口
 
-宿主 MCP 入口为 `https://<NAS_LAN_IP>:18766/host/mcp`。在 VPS 的私有 `bridge.toml` 顶层设置专用 token 的小写 SHA-256 摘要 `host_mcp_token_sha256`，将其放在 `[r2]` 等表之前。客户端使用原始 token。轮换时给客户端发放新 token，更新摘要并重启 Bridge。[宿主 MCP 接口](docs/reference.md#host-mcp)
+宿主 MCP 入口为 `https://<NAS_LAN_IP>:18766/host/mcp`。在 VPS 的 `runtime/bridge.toml` 顶层、`[r2]` 等表之前设置下列两项，重启 Bridge 与 OpenAI Connector。
 
-在受保护的目录生成宿主 token 和摘要。已有 token 文件时生成命令会退出。
-
-```sh
-python3 -c 'import os,secrets; f=os.fdopen(os.open("host.token",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w"); f.write(secrets.token_urlsafe(48)+"\n"); f.close()'
-python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path("host.token").read_bytes().strip()).hexdigest())'
+```toml
+api_key = ""
+host_mcp_token_sha256 = ""
 ```
+
+空值模式忽略客户端密钥和来源头。原生 API 和 Connector 也允许省略 `api_key`。省略 `host_mcp_token_sha256` 会关闭宿主 MCP。旧部署显式配置非空密钥或摘要时仍走原有鉴权。公网只开放上文列出的路由。标有公网主机名或 Cloudflare 转发头的请求不能进入同一监听端口的免密原生 API 和宿主 MCP。[宿主 MCP 接口](docs/reference.md#host-mcp)
 
 ### 经 NAS 和 Tailscale
 
@@ -224,11 +230,10 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
        ssl_certificate_key <NAS_TLS_KEY_PATH>;
        ssl_protocols TLSv1.2 TLSv1.3;
        access_log off;
-       allow <APP_LAN_IP>;
-       deny all;
 
        proxy_http_version 1.1;
        proxy_set_header Host 127.0.0.1:8765;
+       proxy_set_header Authorization "";
        proxy_set_header Connection "";
        proxy_connect_timeout 5s;
        proxy_read_timeout 15s;
@@ -250,6 +255,7 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
            proxy_read_timeout 1200s;
            proxy_send_timeout 1200s;
            proxy_set_header Host 127.0.0.1:8766;
+           proxy_set_header Authorization "";
            proxy_set_header Upgrade $http_upgrade;
            proxy_set_header Connection $dots_bridge_connection;
            proxy_pass http://<VPS_TAILSCALE_IP>:18767;
@@ -261,27 +267,24 @@ python3 -c 'from pathlib import Path; import hashlib; print(hashlib.sha256(Path(
    ```
 
 3. 从可信管理通道取得 NAS 证书或签发 CA 证书。证书 SAN 应匹配客户端 URL 的 NAS 地址，TLS 私钥保留在 NAS。轮换时同步更新客户端的信任文件。
-4. 在 NAS HTTPS 入口验证无凭据的 `POST /host/mcp` 和 `GET /api/subscriptions` 返回 `401`，`/mcp` 返回 `404`。内网无凭据的 `GET /v1/models` 应返回 `401`，公网入口应拦截 `/host/mcp`、`/api/*` 和 `/v1/*`。
+4. 经 NAS HTTPS 核对宿主 MCP 的 `tools/list`、`GET /api/subscriptions` 和 `GET /v1/models`。无认证头、空值及任意密钥均应返回 `200`。NAS 的 `/mcp` 返回 `404`，公网入口应拦截 `/host/mcp`、`/api/*` 和 `/v1/*`。
 
 ### Pi 接入
 
-以下为可选的宿主 MCP 排障流程。Novia 当前没有启用旧工作台或派单工具。需要单独验证时，在专用测试工作目录放置 `.pi/mcp.json`，使用 Pi 原生的远程 MCP 客户端。Pi 加载该文件需要信任此工作目录。将 `host.token` 与 `nas.crt` 保存在受保护的目录，并替换示例中的主机和绝对路径。
+以下为可选的宿主 MCP 排障流程。Novia 当前没有启用旧工作台或派单工具。需要单独验证时，在专用测试工作目录放置 `.pi/mcp.json`，使用 Pi 原生的远程 MCP 客户端。Pi 加载该文件需要信任此工作目录。准备 `nas.crt` 并替换示例中的主机和证书路径。
 
 ```json
 {
   "mcpServers": {
     "dots-bridge": {
       "url": "https://<NAS_LAN_IP>:18766/host/mcp",
-      "headers": {
-        "Authorization": "!printf 'Bearer '; /bin/cat /private/dots-host-mcp/host.token"
-      },
       "description": "Send to the owner’s Dot and read the inbox with consumer_id novia-mcp and channel default."
     }
   }
 }
 ```
 
-在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.5 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL、证书和原始 Bearer token。
+在 Orca 的 Pi 代理启动环境将 `NODE_EXTRA_CA_CERTS` 设为 `nas.crt` 的绝对路径。新建排障会话后用 `/mcp` 核对远端和宿主工具列表（0.7.6 为 11 个）。独立 Pi CLI 可用 `NODE_EXTRA_CA_CERTS=/private/dots-host-mcp/nas.crt pi mcp list` 检查已信任的配置。通用 MCP 客户端使用相同 URL 和信任证书。
 
 Pi 直连验收使用 `novia-mcp` 和 `default` 补读并确认收件。排障时使用独立的消费身份，避免推进其他客户端的游标。同一消费身份保持一致的 channel。查询历史使用独立的分页游标。
 
@@ -328,14 +331,14 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 部署或重启后的检查按层进行。
 
 1. 在 VPS 核对各服务的 `status`，执行 `tailscale serve status` 和 `curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8765/health`。检查 Cloudflare Tunnel 连接数和 Mihomo 的 SOCKS5 监听，经 SOCKS5 探测 OpenAI 回调主机的 HTTPS 连接和证书校验。
-2. 从 Mac 验证 NAS HTTPS 的 `/health`、带应用密钥的 `/v1/models` 与宿主 MCP 工具发现。公网 OAuth 发现端点应返回 `200`。公网 `/host/mcp`、`/api/subscriptions`、`/v1/models` 和含编码斜杠的 `/api%2Fsubscriptions` 都应由 Cloudflare 返回 `403`。[Pi 检查命令](#pi-接入)
+2. 从 Mac 验证 NAS HTTPS 的 `/health`、免密的 `/v1/models` 与宿主 MCP 工具发现。公网 OAuth 发现端点应返回 `200`。公网 `/host/mcp`、`/api/subscriptions`、`/v1/models` 和含编码斜杠的 `/api%2Fsubscriptions` 都应由 Cloudflare 返回 `403`。[Pi 检查命令](#pi-接入)
 3. 在 VPS 使用 `/root/workspace/dots-bridge/runtime/venv/bin/dots-bridge subscriptions --config /root/workspace/dots-bridge/runtime/bridge.toml` 核对目标 channel 的有效订阅。需要建立订阅时，由目标 Dot 订阅 `app.message.created`。[订阅说明](README.md#4-ask-dots-to-subscribe)
 4. 用宿主 MCP 提交有幂等键的测试请求，记录 `request_id` 并断开客户端。重连后核对进度、最终回复及历史页，再确认测试消费游标。启用附件时校验 R2 上传与下载文件的 SHA-256。
 
 | 现象 | 排查 |
 | --- | --- |
 | Pi 无法连接 | 确认证书与 NAS 地址匹配、Nginx 转发 `/host/mcp`，再核对 VPS 的 Tailscale Serve 和 Bridge `/health`。 |
-| 宿主 MCP 返回 `401` | 检查客户端使用原始宿主 token，VPS 保存匹配的 SHA-256 摘要。 |
+| 宿主 MCP 返回 `401` | 核对 VPS `host_mcp_token_sha256 = ""` 已生效且客户端使用 `/host/mcp`。 |
 | 公网 MCP 或 OAuth 发现失败 | 核对 Cloudflare Tunnel 源站和 WAF 放行路径，按 Ray ID 查询 Cloudflare Security Events。 |
 | 订阅请求报 `challenge_failed` | 检查 Mihomo、经代理的 DNS 解析和回调主机的 HTTPS 可达性。 |
 | 提交报 `no_subscription` 或 `subscription_required` | 用 `list_subscriptions` 核对有效订阅和 channel。多条匹配时选择目标 `subscription_id`。 |
@@ -397,11 +400,11 @@ VPS 备份目录为 `runtime/releases/bridge-0.7.5-a259828-20261215/`。内含 `
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
 - VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。升级到 Bridge 0.7.1 会把 SQLite 迁移到 schema 7。退回只支持 schema 6 的版本前先保全当前库，再使用升级前快照，核对快照之后产生的回执。
-- R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端备份宿主 token 和信任证书。
+- R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端保管 NAS 信任证书。
 
 ### 旧 Mac 数据恢复
 
-Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 和 `nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后核对使用这些文件的客户端配置。下列备份属于更早的收件服务，与已清除的 Orca 工作台数据分开。
+Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 已清空，`nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后核对使用这些文件的客户端配置。下列备份属于更早的收件服务，与已清除的 Orca 工作台数据分开。
 
 切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 `/Volumes/WorkSSD/projects/my-services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
 

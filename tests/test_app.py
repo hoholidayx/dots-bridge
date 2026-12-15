@@ -137,7 +137,7 @@ async def rpc(client, token, method, params=None, *, path="/mcp"):
         },
     }
     headers = {
-        **bearer(token),
+        **(bearer(token) if token is not None else {}),
         "Accept": "application/json, text/event-stream",
         "MCP-Protocol-Version": PROTOCOL_VERSION,
         "Mcp-Method": method,
@@ -157,6 +157,39 @@ async def host_tool(client, name, args=None):
     )
     assert result.status_code == 200, result.text
     return result.json()["result"]
+
+
+async def test_private_routes_ignore_credentials_without_opening_public_mcp(tmp_path):
+    settings = Settings(
+        public_base_url=BASE,
+        owner_key=OWNER_KEY,
+        storage_key=Fernet.generate_key().decode(),
+        db_path=tmp_path / "private.db",
+        host_mcp_token_sha256="",
+    )
+    app = create_app(settings, start_worker=False)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://nas.internal:18766",
+            headers={"Origin": "https://client.internal"},
+        ) as client,
+    ):
+        for token in (None, "", "unused"):
+            headers = {} if token is None else bearer(token)
+            response = await client.get("/api/subscriptions", headers=headers)
+            assert response.json() == {"subscriptions": []}
+            response = await rpc(client, token, "tools/list", path="/host/mcp")
+            assert "send_message" in {t["name"] for t in response.json()["result"]["tools"]}
+        response = await client.post("/api/messages", content=b"a" * (MAX_REQUEST_BYTES + 1))
+        assert response.status_code == 413
+        for path in ("/api/subscriptions", "/host/mcp"):
+            assert (await client.get(BASE + path)).status_code == 404
+            assert (await client.get(path, headers={"CF-Ray": "test"})).status_code == 404
+        client.headers.pop("Origin")
+        assert (await rpc(client, None, "tools/list", path=BASE + "/mcp")).status_code == 401
+        assert (await client.get("/.well-known/oauth-authorization-server")).status_code == 400
 
 
 async def test_host_mcp_auth_and_legacy_initialization(tmp_path):

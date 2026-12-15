@@ -27,8 +27,10 @@ class Settings(BaseModel):
     client_id: str = "dots-bridge"
     owner_user_id: str = "owner"
     owner_key: str = Field(min_length=32, repr=False)
-    api_key: str = Field(min_length=32, repr=False)
-    host_mcp_token_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", repr=False)
+    api_key: str = Field(default="", pattern=r"^(?:.{32,})?$", repr=False)
+    host_mcp_token_sha256: str | None = Field(
+        default=None, pattern=r"^(?:[0-9a-f]{64})?$", repr=False
+    )
     storage_key: str = Field(repr=False)
     db_path: Path = Path("data/bridge.sqlite3")
     host: str = "127.0.0.1"
@@ -114,7 +116,8 @@ class Settings(BaseModel):
         with path.open("rb") as source:
             values = tomllib.load(source)
         for name in ("owner_key", "api_key", "storage_key"):
-            if override := os.environ.get("DOTS_BRIDGE_" + name.upper()):
+            override = os.environ.get("DOTS_BRIDGE_" + name.upper())
+            if override or (name == "api_key" and override == ""):
                 values[name] = override
         settings = cls.model_validate(values)
         if not settings.db_path.is_absolute():
@@ -128,7 +131,6 @@ def write_config(path: str | Path, public_base_url: str) -> Path:
     settings = Settings(
         public_base_url=public_base_url,
         owner_key=secrets.token_urlsafe(32),
-        api_key=secrets.token_urlsafe(32),
         storage_key=Fernet.generate_key().decode(),
     )
     values = settings.model_dump(mode="json")
@@ -138,6 +140,7 @@ def write_config(path: str | Path, public_base_url: str) -> Path:
     values["redirect_uri"] = ""
     content = (
         "# Keep this file private. Restart the server after changing settings.\n"
+        "# An empty api_key requires a private application network.\n"
         "# Set redirect_uri to the exact callback shown by your plugin registration.\n\n"
         + "\n".join(
             f"{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in values.items()

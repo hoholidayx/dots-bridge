@@ -19,8 +19,18 @@ def test_generated_config_roundtrips_with_private_keys_and_relative_db(tmp_path)
     assert len(settings.owner_key) >= 32
     Fernet(settings.storage_key)
     assert settings.owner_key not in repr(settings)
-    assert settings.api_key not in repr(settings)
+    assert settings.api_key == ""
+    assert settings.host_mcp_token_sha256 is None
+    assert "api_key=" not in repr(settings)
     assert settings.storage_key not in repr(settings)
+
+
+def test_blank_key_can_override_a_configured_key(tmp_path, monkeypatch):
+    path = write_config(tmp_path / "bridge.toml", "https://bridge.example.com")
+    path.write_text(path.read_text().replace('api_key = ""', f'api_key = "{"x" * 40}"'))
+    assert Settings.from_file(path).api_key == "x" * 40
+    monkeypatch.setenv("DOTS_BRIDGE_API_KEY", "")
+    assert Settings.from_file(path).api_key == ""
 
 
 def test_init_never_overwrites_file(tmp_path):

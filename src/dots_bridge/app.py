@@ -25,19 +25,35 @@ MAX_REQUEST_BYTES = 300 * 1024
 
 
 class RequestGuard:
-    """Bound all request bodies and reject cross-origin application API requests."""
+    """Keep keyless routes private and bound request bodies on both interfaces."""
 
-    def __init__(self, app, *, allowed_origins: set[str]):
+    def __init__(
+        self, app, *, settings: Settings, allowed_hosts: list[str], allowed_origins: set[str]
+    ):
         self.app = app
+        self.checked = TrustedHostMiddleware(app, allowed_hosts=allowed_hosts)
         self.allowed_origins = allowed_origins
+        public = urlsplit(settings.public_base_url)
+        self.public_host = public.hostname if public.scheme == "https" else None
+        self.keyless_api = not settings.api_key
+        self.keyless_host = settings.host_mcp_token_sha256 == ""
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
-            await self.app(scope, receive, send)
+            await self.checked(scope, receive, send)
             return
         headers = dict(scope["headers"])
+        path = scope["path"]
+        api = path.startswith("/api/")
+        keyless = (api and self.keyless_api) or (self.keyless_host and path.startswith("/host/"))
+        if keyless:
+            # The public tunnel and the private proxy share a loopback listener.
+            host = headers.get(b"host", b"").decode("latin-1").partition(":")[0].lower().rstrip(".")
+            if host == self.public_host or b"cf-ray" in headers or b"cf-connecting-ip" in headers:
+                await JSONResponse({"code": "not_found"}, 404)(scope, receive, send)
+                return
         origin = headers.get(b"origin", b"").decode("latin-1")
-        if scope["path"].startswith("/api/") and origin and origin not in self.allowed_origins:
+        if api and not keyless and origin and origin not in self.allowed_origins:
             await JSONResponse({"code": "origin_rejected", "message": "Origin not allowed."}, 403)(
                 scope, receive, send
             )
@@ -84,7 +100,8 @@ class RequestGuard:
                 ]
             await send(message)
 
-        await self.app(scope, replay, secured_send)
+        dispatch = self.app if keyless else self.checked
+        await dispatch(scope, replay, secured_send)
 
 
 def create_app(
@@ -122,15 +139,19 @@ def create_app(
     )
     host_app = None
     if settings.host_mcp_token_sha256 is not None:
+        keyed = bool(settings.host_mcp_token_sha256)
         host_app = create_host_mcp(bridge, settings.host_mcp_token_sha256).http_app(
             path="/mcp",
             json_response=True,
             stateless_http=True,
-            allowed_hosts=allowed_hosts,
-            allowed_origins=sorted(local_origins),
+            host_origin_protection=None if keyed else False,
+            allowed_hosts=allowed_hosts if keyed else None,
+            allowed_origins=sorted(local_origins) if keyed else None,
         )
 
     def authorize(request: Request):
+        if not settings.api_key:
+            return
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not secrets.compare_digest(
             token.encode(), settings.api_key.encode()
@@ -293,8 +314,12 @@ def create_app(
         lifespan=lifespan,
         exception_handlers={BridgeError: bridge_error},
         middleware=[
-            Middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts),
-            Middleware(RequestGuard, allowed_origins={settings.public_base_url, *local_origins}),
+            Middleware(
+                RequestGuard,
+                settings=settings,
+                allowed_hosts=allowed_hosts,
+                allowed_origins={settings.public_base_url, *local_origins},
+            ),
         ],
     )
     app.state.bridge = bridge

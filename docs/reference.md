@@ -62,7 +62,7 @@ The protocol follows the official [Chat Completions streaming specification](htt
 
 ### Request limits and backpressure
 
-HTTP checks the Bearer token, Origin and idempotency header before reading the body. A malformed `Content-Length` returns 400. Both the declared length and the bytes received, including chunked input, must fit the route limit. The 60-second body deadline starts after admission and covers the whole read, independently of the Dot reply timeout.
+By default the private connector ignores Authorization and Origin on HTTP and WebSocket connections. A nonempty `api_key` enables Bearer and Origin checks. HTTP checks the idempotency header before reading the body. A malformed `Content-Length` returns 400. Both the declared length and the bytes received, including chunked input, must fit the route limit. The 60-second body deadline starts after admission and covers the whole read, independently of the Dot reply timeout.
 
 | Request | Hard limit before parsing | Validation after parsing |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ A route allowing large Chat bodies reserves capacity **before reading**, even fo
 
 ### Pi compaction
 
-Prefer pi-dots on the client. Its local compaction hook can complete a checkpoint without sending any summary request. With no hook, the gateway and connector receive the transcript. Chat REST and SSE apply the following server policy after authentication.
+Prefer pi-dots on the client. Its local compaction hook can complete a checkpoint without sending any summary request. With no hook, the gateway and connector receive the transcript. Chat REST and SSE apply the following server policy after request admission.
 
 | Connector setting | Recognized Pi 1.8 summary | Maximum summary body |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ A match requires exactly two messages. The first is the Pi 1.8 summarizer prompt
 
 ### Image requests
 
-All three flags default to off. The corresponding `create_openai_connector` keywords are `chat_images`, `image_generations` and `image_edits`. Each Images route is registered separately. Enabling either adds `dots-image` to `GET /v1/models`. Disabled routes return 404. The same Bearer key, Origin check, channel and subscription apply. See the [SDK example](../examples/openai_images.py).
+All three flags default to off. The corresponding `create_openai_connector` keywords are `chat_images`, `image_generations` and `image_edits`. Each Images route is registered separately. Enabling either adds `dots-image` to `GET /v1/models`. Disabled routes return 404. The same optional authentication, channel and subscription apply. See the [SDK example](../examples/openai_images.py).
 
 | Enabled by | Request format | Behavior |
 | --- | --- | --- |
@@ -153,7 +153,7 @@ A cancelled regular REST request returns HTTP 200 with an empty assistant answer
 
 ### Responses WebSocket
 
-Connect to `ws://127.0.0.1:8766/v1/responses` with Bearer authentication, then send:
+Connect to `ws://127.0.0.1:8766/v1/responses` with a Bearer header only when a key is configured, then send:
 
 ```json
 {"type":"response.create","model":"dots","input":"Hello"}
@@ -168,7 +168,7 @@ from dots_bridge import Settings
 settings = Settings.from_file("bridge.toml")
 with OpenAI(
     base_url="http://127.0.0.1:8766/v1",
-    api_key=settings.api_key,
+    api_key=settings.api_key or "unused",  # Local SDK requirement
     timeout=660,
     max_retries=0,
 ) as client:
@@ -274,7 +274,7 @@ It does not affect other consumers' processing positions.
 
 ## Host MCP
 
-Connect to `/host/mcp` using MCP Streamable HTTP. Send the dedicated raw token as `Authorization: Bearer <host-token>`. Set its lowercase SHA-256 digest in `host_mcp_token_sha256` to enable this path. The Dot subscribes and writes replies through its OAuth-authenticated `/mcp` endpoint. [Novia private deployment](../DEPLOYMENT.md#应用私有入口)
+Connect to `/host/mcp` using MCP Streamable HTTP. Set `host_mcp_token_sha256 = ""` for private keyless access. Omission disables the endpoint. A nonempty SHA-256 digest instead requires `Authorization: Bearer <host-token>`. The Dot subscribes and writes replies through its OAuth-authenticated `/mcp` endpoint. [Novia private deployment](../DEPLOYMENT.md#应用私有入口)
 
 | Tool | Arguments and result |
 | --- | --- |
@@ -300,7 +300,7 @@ Explicit management targets use `kind` and `id`. `request` includes the request'
 
 ## 🌐 HTTP API
 
-These native endpoints require `Authorization: Bearer <api_key>` and use JSON request bodies. The host MCP endpoint has a separate credential. [Host MCP](#host-mcp)
+Native endpoints use JSON request bodies. When `api_key` is empty or absent, the private API ignores Authorization and Origin. A nonempty value requires `Authorization: Bearer <api_key>`. Keyless API and host MCP routes reject requests arriving with the configured public HTTPS hostname or Cloudflare tunnel headers. Keep these routes off all public proxies. Host MCP is configured separately. [Host MCP](#host-mcp)
 
 | Method and path | Description |
 | --- | --- |

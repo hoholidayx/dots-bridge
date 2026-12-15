@@ -22,6 +22,22 @@ def chat_payload(text="こんにちは", **options):
     return {"model": "caller-model", "messages": [{"role": "user", "content": text}], **options}
 
 
+def test_keyless_connector_ignores_client_auth_on_http_and_websocket():
+    bridge = FakeBridge()
+    with TestClient(create_openai_connector(client=bridge)) as client:
+        for auth in (None, "", "Bearer ignored", "other"):
+            headers = {"Origin": "https://nas.internal"}
+            if auth is not None:
+                headers["Authorization"] = auth
+            assert client.get("/v1/models", headers=headers).status_code == 200
+            response = client.post("/v1/chat/completions", headers=headers, json=chat_payload())
+            assert response.status_code == 200
+            assert response.json()["choices"][0]["message"]["content"] == "返信: こんにちは"
+            with client.websocket_connect("/v1/responses", headers=headers):
+                pass
+    assert len(bridge.sent) == 4
+
+
 class UpstreamHTTP:
     """Only the existing enqueue and request-ID reply endpoints are available."""
 

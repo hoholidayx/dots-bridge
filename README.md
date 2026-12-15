@@ -60,7 +60,7 @@ In another terminal, forward the same public URL to local port 8765:
 ngrok http 8765 --url https://YOUR-DOMAIN.ngrok.app
 ```
 
-Replace the URL with your own. Other HTTPS reverse proxies also work.
+Replace the URL with your own. Keep application paths (`/api/*`, `/host/mcp`, `/v1/*`) off the public proxy. Forward the public hostname unchanged. With an empty application key, any client that can reach the private listener can read data and send messages. Keep it on loopback or a trusted private network.
 `init` creates `bridge.toml` in the current directory and refuses to overwrite an existing file.
 
 ### 3. Connect dots
@@ -129,14 +129,11 @@ dots-bridge connector openai
 ```
 
 The connector runs separately from the bridge and listens on port 8766.
-In another terminal, replace `YOUR_BRIDGE_API_KEY` with the `api_key` from `bridge.toml`, then send a request:
+For the default keyless connector, send a request from a second terminal. If you set a nonempty `api_key`, include it as a Bearer token.
 
 ```sh
-export DOTS_BRIDGE_API_KEY="YOUR_BRIDGE_API_KEY"
-
 curl --silent --show-error --fail-with-body --max-time 660 \
   http://127.0.0.1:8766/v1/chat/completions \
-  -H "Authorization: Bearer ${DOTS_BRIDGE_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "dots",
@@ -168,7 +165,7 @@ Use these settings in your application:
 | Setting | Value |
 | --- | --- |
 | Base URL | `http://127.0.0.1:8766/v1` |
-| API key | The `api_key` from `bridge.toml` |
+| API key | Leave blank for a private keyless connector. Clients requiring a value can supply any placeholder. |
 | Model | `dots` |
 
 You can now use dots in place of GPT from any OpenAI-compatible app that supports text Chat Completions and a custom base URL.
@@ -227,7 +224,7 @@ SSE and WebSocket deliver complete messages sent through the tools, rather than 
 
 ### Host MCP
 
-Configure a dedicated host token digest to enable Streamable HTTP at `/host/mcp`. Use the raw token as a Bearer credential in the client. Host MCP clients reach the VPS through NAS HTTPS and Tailscale. Keep the same `consumer_id` and channel to resume the inbox after reconnecting. [Tool contracts](docs/reference.md#host-mcp) · [Pi setup](DEPLOYMENT.md#pi-接入)
+Set `host_mcp_token_sha256 = ""` to enable private keyless Streamable HTTP at `/host/mcp`. Omitting the setting disables this endpoint. A nonempty digest selects Bearer authentication. Host MCP clients reach the VPS through NAS HTTPS and Tailscale. Keep the same `consumer_id` and channel to resume the inbox after reconnecting. [Tool contracts](docs/reference.md#host-mcp) · [Pi setup](DEPLOYMENT.md#pi-接入)
 
 ### Python: send and receive independently
 
@@ -338,7 +335,7 @@ dots-bridge connector openai
 ```
 
 This starts only the connector. It listens on `127.0.0.1:8766` and serves the following interfaces by default.
-Authenticate with `api_key` from `bridge.toml`.
+With `api_key = ""` or no key, caller credentials are ignored. An explicit nonempty key enables Bearer authentication.
 
 | Interface | Endpoint | Receives |
 | --- | --- | --- |
@@ -371,7 +368,7 @@ dots-bridge connector openai --chat-images --image-generations --image-edits
 
 Chat and edits accept up to four static PNG, JPEG or WebP images, 20 MiB combined, 25 megapixels each, in a 28 MiB request. For image-only Chat, the dot may ask what to do. Include a question for a specific task such as reading text. The connector never fetches remote image URLs. The Images model alias is `dots-image`. The dot chooses how to produce the result.
 
-With the official Python client installed and `DOTS_BRIDGE_API_KEY` set, try the [image example](examples/openai_images.py) from this repository.
+With the official Python client installed, try the [image example](examples/openai_images.py) from this repository.
 
 ```sh
 python examples/openai_images.py chat first.png second.jpg --stream --prompt "Compare these images"
@@ -399,7 +396,7 @@ from dots_bridge import Settings
 settings = Settings.from_file("bridge.toml")
 with OpenAI(
     base_url="http://127.0.0.1:8766/v1",
-    api_key=settings.api_key,
+    api_key=settings.api_key or "unused",  # Local SDK requirement
     timeout=660,
     max_retries=0,
 ) as client:
@@ -519,7 +516,7 @@ See the [HTTP API reference](docs/reference.md#http-api) for authentication, pay
 
 `chat.py` and `send_message.py` share the `example-app` consumer, so running them in sequence preserves the processing position.
 To run them simultaneously, change the chat's `--consumer-id`. The OpenAI example's WebSocket mode defaults to `example-openai`.
-Interactive chat examples read `bridge.toml` from the repository root by default. Use `--config` to select another file. The image example reads `DOTS_BRIDGE_API_KEY` and accepts `--base-url`.
+Interactive chat examples read `bridge.toml` from the repository root by default. Use `--config` to select another file. The image example accepts `--base-url` and an optional `DOTS_BRIDGE_API_KEY`. For keyless services the SDK examples supply a placeholder to satisfy client-side validation.
 
 <a id="configuration"></a>
 
@@ -543,8 +540,8 @@ dots-bridge connector openai --config /path/to/bridge.toml
 | `client_id` | `dots-bridge` | Registered OAuth client ID |
 | `owner_user_id` | `owner` | Owner ID returned by the connection check tool |
 | `owner_key` | Generated | Owner key entered on the OAuth consent page |
-| `api_key` | Generated | Bearer key for applications and the connector |
-| `host_mcp_token_sha256` | Unset | SHA-256 of the dedicated host MCP token. Setting it enables `/host/mcp`. |
+| `api_key` | `""` | Native API and connector ignore credentials when empty. A nonempty key enables Bearer checks. |
+| `host_mcp_token_sha256` | Unset | Omit to disable `/host/mcp`, use `""` for private keyless access, or supply a SHA-256 token digest. |
 | `storage_key` | Generated | Encrypts stored webhook callback URLs and secrets |
 | `db_path` | `data/bridge.sqlite3` | SQLite file path, relative to the configuration file |
 | `host` | `127.0.0.1` | Bridge bind address |
@@ -567,7 +564,7 @@ You can override the three keys with environment variables. `.env` files are not
 - `DOTS_BRIDGE_STORAGE_KEY`
 
 The Python examples load the configuration file for local convenience.
-An external application only needs the bridge URL and `api_key`.
+A private client needs the bridge URL and, for keyed deployments, the configured key.
 
 ### Connector options
 
@@ -654,7 +651,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.7.5-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.7.6-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

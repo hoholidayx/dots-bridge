@@ -60,7 +60,7 @@ async def _call(operation: Awaitable[T]) -> T:
 def create_host_mcp(bridge: DotsBridge, token_digest: str) -> FastMCP:
     mcp = FastMCP(
         "dots-bridge-host",
-        auth=HostTokenVerifier(token_digest),
+        auth=HostTokenVerifier(token_digest) if token_digest else None,
         mask_error_details=True,
         instructions=(
             "Send requests to the owner's Dot and read stored replies and notifications. "

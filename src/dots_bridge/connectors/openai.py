@@ -202,6 +202,8 @@ def _chat_reply(text: str, artifacts: list[str], request_id: str) -> str:
 
 
 def _authorize(connection: HTTPConnection, api_key: str) -> None:
+    if not api_key:
+        return
     scheme, _, token = connection.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not secrets.compare_digest(token.encode(), api_key.encode()):
         raise ProtocolError("Invalid API key.", status_code=401, code="invalid_api_key")
@@ -350,7 +352,7 @@ async def _cancel(task: asyncio.Task) -> None:
 def create_openai_connector(
     bridge_url: str = "http://127.0.0.1:8765",
     *,
-    api_key: str,
+    api_key: str = "",
     channel: str = "default",
     subscription_id: str | None = None,
     reply_timeout: float = 600,
@@ -364,7 +366,8 @@ def create_openai_connector(
 ) -> Starlette:
     """Create a separately served OpenAI-compatible bridge client.
 
-    ``api_key`` authenticates this connector and its upstream bridge requests.
+    A nonempty ``api_key`` authenticates this connector and upstream requests.
+    With no key, keep the connector private. Caller credentials are ignored.
     A supplied client remains owned by its caller. Replies are read by request
     ID. Opt-in WebSocket push uses a separate, explicitly acknowledged consumer.
     Image features are independently opt-in. A supplied storage transport
@@ -378,8 +381,8 @@ def create_openai_connector(
     chat_limit = MAX_PI_SUMMARY_BYTES if allow_empty_checkpoint else MAX_REQUEST_BYTES
     if chat_images:
         chat_limit = IMAGE_BODY_BYTES
-    if not isinstance(api_key, str) or not api_key.strip():
-        raise ValueError("api_key must be a nonempty string")
+    if not isinstance(api_key, str) or (api_key and not api_key.strip()):
+        raise ValueError("api_key must be empty or a nonblank string")
     parsed_url = urlsplit(bridge_url)
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
         raise ValueError("bridge_url must be an HTTP or HTTPS URL")

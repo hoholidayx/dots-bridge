@@ -218,14 +218,14 @@ class BridgeClient:
         self,
         base_url: str = "http://127.0.0.1:8765",
         *,
-        api_key: str,
+        api_key: str = "",
         timeout: float = 10,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._timeout = _positive(timeout, "timeout")
         self._client = httpx.Client(
             base_url=base_url,
-            headers={"Authorization": "Bearer " + api_key},
+            headers={"Authorization": "Bearer " + api_key} if api_key else {},
             timeout=self._timeout,
             follow_redirects=False,
             transport=transport,
@@ -398,14 +398,14 @@ class AsyncBridgeClient:
         self,
         base_url: str = "http://127.0.0.1:8765",
         *,
-        api_key: str,
+        api_key: str = "",
         timeout: float = 10,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._timeout = _positive(timeout, "timeout")
         self._client = httpx.AsyncClient(
             base_url=base_url,
-            headers={"Authorization": "Bearer " + api_key},
+            headers={"Authorization": "Bearer " + api_key} if api_key else {},
             timeout=self._timeout,
             follow_redirects=False,
             transport=transport,

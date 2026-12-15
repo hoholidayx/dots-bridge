@@ -24,11 +24,11 @@ def test_init_creates_private_file_without_printing_keys(tmp_path, capsys):
     settings = Settings.from_file(path)
     output = capsys.readouterr()
     assert str(path) in output.out
+    assert settings.api_key == ""
     assert all(
         key not in output.out + output.err
         for key in (
             settings.owner_key,
-            settings.api_key,
             settings.storage_key,
         )
     )
