@@ -41,6 +41,18 @@ def test_init_creates_private_file_without_printing_keys(tmp_path, capsys):
     assert path.read_bytes() == before
 
 
+def test_cleanup_defaults_to_a_non_destructive_preview_and_requires_the_saved_id(config, capsys):
+    args = ["--config", str(config), "cleanup"]
+    assert cli.main(args) == 0
+    snapshot = json.loads(capsys.readouterr().out)
+    assert "result" not in snapshot and snapshot["preview"]["unconfirmed_pushes"] == 0
+    assert "before" in snapshot and "operation_id" in snapshot
+    assert cli.main([*args, "--apply", snapshot["operation_id"]]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["operation_id"] == snapshot["operation_id"]
+    assert result["result"]["receipts"] == 0
+
+
 def test_send_wait_prints_request_id_then_reply_and_passes_arguments(config, monkeypatch, capsys):
     seen = []
 

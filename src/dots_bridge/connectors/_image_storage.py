@@ -10,12 +10,12 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
-from anyio import to_thread
 
 from ..artifacts import MAX_ARTIFACT_BYTES, OBJECT_CONTENT_TYPE
 from ..client import AsyncBridgeClient
 from ..errors import BridgeError
 from ._image_inputs import InputImage, check_image
+from ._openai_body import run_preparation
 from ._openai_protocol import ProtocolError
 
 
@@ -173,7 +173,7 @@ class ImageStorage:
         encoded = None
         for artifact_id in ids:
             data, mime = await self._download(artifact_id)
-            image = await to_thread.run_sync(_result_png, data, mime)
+            image = await run_preparation(_result_png, data, mime)
             del data
             if image is None:
                 continue

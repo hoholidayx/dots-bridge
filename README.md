@@ -353,7 +353,7 @@ Chat REST and SSE ignore tool declarations, tool selection and earlier tool resu
 
 Use pi-dots to handle compaction inside Pi and keep the summary request on the client. Chat rejects recognized Pi 1.8 summaries by default. A dedicated connector can opt into [empty checkpoints](docs/reference.md#pi-compaction) with `--pi-compaction empty`. This sends history to the connector and can remove earlier turns from Pi’s active context, even after switching models. Format detection cannot guarantee that unrecognized history stays local.
 
-See the [protocol reference](docs/reference.md#openai-compatible-protocol) for the compatibility scope.
+Large-body routes limit concurrent preparation. A full queue returns 429 and a body read exceeding 60 seconds returns 408. See [request limits](docs/reference.md#request-limits-and-backpressure) and the [protocol reference](docs/reference.md#openai-compatible-protocol).
 
 #### Optional images
 
@@ -634,9 +634,9 @@ Remove old completed requests with:
 dots-bridge prune --days 30
 ```
 
-This leaves receipts and consumer checkpoints intact. Monitor database size during long-running use.
+This leaves receipts and consumer checkpoints intact. Pruned requests lose their original idempotency record. Prefer a reviewed cleanup plan when old clients might retry.
 
-Use `dots-bridge cleanup` to preview removal of old terminal requests, receipts, and unreferenced R2 files. The default cutoff is 30 days ago. Use `--days` to change the retention period. Review the counts, then run `dots-bridge cleanup --apply <operation_id>`. Repeat the same ID to finish pending R2 deletions. [VPS cleanup launcher](DEPLOYMENT.md#清理云端记录)
+Use `dots-bridge cleanup --days 30` to preview old terminal requests, receipts and unreferenced R2 files. This is a manual cutoff. Check `pushes` and `unconfirmed_pushes` before applying. A push with no matching consumer or a lagging cursor is counted and **can still be deleted**. Review [retention and recovery](docs/reference.md#retention-and-recovery), then run `dots-bridge cleanup --apply <operation_id>` only for the reviewed scope. Repeat the same ID to finish pending R2 deletions. [VPS cleanup launcher](DEPLOYMENT.md#清理云端记录)
 
 To revoke all OAuth credentials and subscriptions, use `dots-bridge revoke`.
 See [Storage, delivery, and operations](docs/reference.md#storage-delivery-and-operations) for delivery and retention details.

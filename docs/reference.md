@@ -60,6 +60,23 @@ For direct use from Python, `dots_bridge.connectors.create_openai_connector(brid
 Serving the connector requires neither the OpenAI SDK nor an OpenAI API key.
 The protocol follows the official [Chat Completions streaming specification](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events) and [Responses WebSocket specification](https://developers.openai.com/api/docs/guides/websocket-mode).
 
+### Request limits and backpressure
+
+HTTP checks the Bearer token, Origin and idempotency header before reading the body. A malformed `Content-Length` returns 400. Both the declared length and the bytes received, including chunked input, must fit the route limit. The 60-second body deadline starts after admission and covers the whole read, independently of the Dot reply timeout.
+
+| Request | Hard limit before parsing | Validation after parsing |
+| --- | --- | --- |
+| Chat, default | 300 KiB | Ordinary text only. The Pi policy below applies. |
+| Chat, `--pi-compaction empty` without images | 4 MiB | Only a recognized summary can exceed 300 KiB. |
+| Chat, `--chat-images` | 28 MiB | Inline image data, even in history, permits the larger budget. Text and summary limits still apply to their respective formats. |
+| Image generation / multipart edit | 300 KiB / 28 MiB | [Image validation](#image-requests) applies before upload. |
+| Responses WebSocket | 300 KiB per UTF-8 message | Independent of HTTP settings. A server frame limit may close the connection before the app sees an oversize message. |
+
+A route allowing large Chat bodies reserves capacity **before reading**, even for a small request. With Chat images enabled, Chat and edit inputs share two slots with image result processing. Without Chat images, the 4 MiB Pi compatibility route has its own two slots. Each pool admits at most two additional input waiters for up to one second. Text-only 300 KiB routes use no preparation slot. A slot covers reading, parsing, image preparation and input upload, then releases before submission or waiting for Dot. Cancellation waits for any active CPU worker to finish. Image results use the remaining reply deadline.
+
+- Invalid JSON, non-object JSON and invalid Chat parameters within the hard limit return 400. When provided, `stream_options.include_usage` must be boolean. A final user text over 16,000 code points is a validation error. A valid request above its byte budget returns 413.
+- Read deadline expiry returns 408 `request_timeout`. Full queues and expired admission waits return 429 `rate_limit_exceeded`. A disconnect during reading is recorded as `client_disconnected` and the peer may see no response. These failures create no Bridge request or upload and the HTTP error carries `x-should-retry: false`. A timeout after submission is a different case. Check the original request ID before retrying.
+
 ### Pi compaction
 
 Prefer pi-dots on the client. Its local compaction hook can complete a checkpoint without sending any summary request. With no hook, the gateway and connector receive the transcript. Chat REST and SSE apply the following server policy after authentication.
@@ -437,6 +454,20 @@ See [examples/embedded.py](../examples/embedded.py) for an implementation.
   State the expected reply or notification method in your request to dots.
 - `prune` does not delete received messages or consumer positions. Unprocessed progress and final replies remain available from the received-message list even after their requests are deleted.
   Monitor database size during long-running deployments.
+
+### Retention and recovery
+
+Dots manages conversation context. Bridge persists a separate operational copy of accepted input and output for delivery, recovery and replay of receipts. No automatic history deletion or backup rotation is enabled by the package. The owner controls retention. The CLI's 30-day cutoff is a **preview default**, with no deletion until the operator applies a saved plan.
+
+| Data | Exposure and protection | Retention and recovery |
+| --- | --- | --- |
+| SQLite, WAL and local snapshots | The service and authorized operators can read text, event JSON, metadata, replies, receipts, attachment records and consumer positions. Fernet covers webhook destinations and secrets. Message data has no application-level encryption. | Retained until maintenance. Protect database sidecars like the main file. Use consistent backups with the original `storage_key`. A logical delete cannot erase old backups or guarantee removal from free pages. |
+| Private R2 objects | The operator, storage credentials and holders of valid grants can access original bytes within their permissions. Bridge does not encrypt objects before upload. Verify storage controls independently. | Expiring a grant does not delete the object. Only eligible, unreferenced objects can be removed. Restore deleted files from an independent object backup. |
+| Backups and logs | Restrict to operators, encrypt backup storage and verify rotation separately. Connector lifecycle logs contain identifiers, timings and error codes. Proxy logging is deployment-specific. | Bridge cleanup covers neither backups nor logs. The recovery window ends with the last usable matching backup. See the [deployment policy](../DEPLOYMENT.md#清理云端记录). |
+
+Use `dots-bridge cleanup --days 30` to save a preview. Check active work, pending delivery, shared files and upload grants before applying its `operation_id`. A cutoff preview includes `pushes` and `unconfirmed_pushes`. The latter counts pushes with no matching registered consumer or at least one matching channel-specific or global cursor below the push sequence. A cursor can be stale or deliberately advanced. It cannot establish that a human read anything. **These counts do not exclude pushes from deletion.** Check other unprocessed receipts separately. Missing counts on a legacy plan mean unknown. Use a new preview to refresh scope and counts.
+
+The apply step rechecks active work, references and upload grants. It preserves cursors, deduplication keys, fingerprints and minimal removal records. Repeat the same ID for `pending_files`. `prune` removes expired request rows without the cleanup tombstones and may allow reuse of an old request key. Neither ACK nor a reply timeout removes history.
 
 The 30-second lease for interrupted deliveries does not make normal new requests wait 30 seconds.
 dots processes requests asynchronously after Webhook acceptance. See [OpenAI's delivery specification](https://developers.openai.com/plugins/build/mcp-events#handle-delivery-responses).

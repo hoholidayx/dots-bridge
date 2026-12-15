@@ -12,13 +12,13 @@ import zlib
 from dataclasses import dataclass
 from typing import Any
 
-from anyio import to_thread
 from PIL import Image
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import Request
 
 from ..artifacts import MAX_ARTIFACT_BYTES, OBJECT_CONTENT_TYPE
+from ._openai_body import bounded_body, run_preparation
 from ._openai_protocol import ProtocolError
 
 IMAGE_MODEL = "dots-image"
@@ -34,21 +34,6 @@ class InputImage:
     mime: str
     md5: str
     sha256: str
-
-
-async def bounded_body(request: Request, limit: int):
-    length = request.headers.get("content-length")
-    if length is not None:
-        if not length.isascii() or not length.isdigit() or len(length) > 20:
-            raise ProtocolError("Invalid Content-Length.")
-        if int(length) > limit:
-            raise ProtocolError("Request body too large.", status_code=413)
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            raise ProtocolError("Request body too large.", status_code=413)
-        yield chunk
 
 
 def has_inline_image(part: Any) -> bool:
@@ -226,9 +211,7 @@ async def edit_input(request: Request) -> tuple[str, list[InputImage]]:
         for index, file in enumerate(files):
             declared = (file.content_type or OBJECT_CONTENT_TYPE).partition(";")[0].strip().lower()
             images.append(
-                await to_thread.run_sync(
-                    _input_image, await file.read(), declared, f"image[{index}]"
-                )
+                await run_preparation(_input_image, await file.read(), declared, f"image[{index}]")
             )
         return prompt, images
     finally:

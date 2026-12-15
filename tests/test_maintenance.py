@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -175,6 +176,68 @@ async def test_cutoff_preview_freezes_scope_and_skips_waiting_requests_and_uploa
                 ).fetchone()
             )
         )
+
+
+async def test_cutoff_preview_counts_push_backlog_without_touching_cursors(tmp_path):
+    async with running_app(tmp_path) as (_, _, bridge, _):
+
+        async def push(key, channel):
+            return await bridge.send_to_app(
+                "private content", kind="push", channel=channel, idempotency_key=key
+            )
+
+        first = await push("first", "chat")
+        second = await push("second", "chat")
+        other = await push("other", "alerts")
+        selection = Selection(before=datetime.now(UTC))
+        await push("newer", "chat")
+        await bridge.acknowledge_received("unrelated", other["sequence"], "alerts")
+
+        # The chat channel has no registered reader. The other cursor cannot cover it.
+        initial = await bridge.preview_management(uuid4(), selection)
+        assert (initial["receipts"], initial["pushes"], initial["unconfirmed_pushes"]) == (3, 3, 2)
+        assert (
+            await bridge.store.run(
+                lambda db: db.execute("SELECT count(*) FROM received_consumers").fetchone()[0]
+            )
+            == 1
+        )
+        await bridge.acknowledge_received("fast", second["sequence"], "chat")
+        await bridge.acknowledge_received("slow", first["sequence"], "chat")
+        await bridge.acknowledge_received("global", second["sequence"])
+        operation = uuid4()
+        preview = await bridge.preview_management(operation, selection)
+        assert preview["unconfirmed_pushes"] == 2  # slow misses second, global misses other
+        assert "private content" not in json.dumps(preview)
+        assert await bridge.get_consumer_cursor("slow", "chat") == first["sequence"]
+        assert len(await bridge.list_received()) == 4
+
+        await bridge.acknowledge_received("slow", second["sequence"], "chat")
+        await bridge.acknowledge_received("global", other["sequence"])
+        assert await bridge.preview_management(operation, selection) == preview
+        fresh = uuid4()
+        assert (await bridge.preview_management(fresh, selection))["unconfirmed_pushes"] == 0
+        result = await bridge.apply_management(fresh)
+        assert result["receipts"] == 3
+        assert await bridge.get_consumer_cursor("global") == other["sequence"]
+        assert len(await bridge.list_received()) == 1
+
+
+async def test_legacy_cutoff_plan_keeps_unknown_push_counts_and_can_be_resumed(tmp_path):
+    async with running_app(tmp_path) as (_, _, bridge, _):
+        await bridge.send_to_app("notice", kind="push", idempotency_key="notice")
+        operation = uuid4()
+        selection = Selection(before=datetime.now(UTC))
+        await bridge.preview_management(operation, selection)
+        await bridge.store.run(
+            lambda db: db.execute(
+                "UPDATE maintenance_operations SET plan=json_remove(plan,'$.preview') WHERE id=?",
+                (str(operation),),
+            )
+        )
+        preview = await bridge.preview_management(operation, selection)
+        assert "unconfirmed_pushes" not in preview and preview["receipts"] == 1
+        assert (await bridge.apply_management(operation))["receipts"] == 1
 
 
 async def test_failed_objects_do_not_starve_later_batches_on_retry(tmp_path):

@@ -14,12 +14,12 @@ import re
 import secrets
 import time
 import uuid
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from anyio import CancelScope, to_thread
+from anyio import CancelScope
 from starlette.applications import Starlette
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, StreamingResponse
@@ -33,13 +33,13 @@ from ._image_inputs import (
     IMAGE_BODY_BYTES,
     IMAGE_MODEL,
     InputImage,
-    bounded_body,
     decode_chat_images,
     edit_input,
     has_inline_image,
     image_prompt,
 )
 from ._image_storage import ImageStorage
+from ._openai_body import MAX_REQUEST_BYTES, PreparationPool, bounded_body, run_preparation
 from ._openai_protocol import (
     ProtocolError,
     ResponseEventStream,
@@ -51,7 +51,6 @@ from ._openai_protocol import (
 from ._pi_compat import MAX_PI_SUMMARY_BYTES, is_pi_summary
 from ._websocket_push import WebSocketPushSession
 
-MAX_REQUEST_BYTES = 300 * 1024
 MAX_QUEUED_RESPONSES = 16
 HEARTBEAT_SECONDS = 15.0
 logger = logging.getLogger(__name__)
@@ -128,12 +127,27 @@ async def _read_body(request: Request, limit: int) -> bytearray:
 
 
 def _parse_chat(
-    body: bytearray, limit: int, allow_empty_checkpoint: bool
-) -> tuple[dict[str, Any], bool]:
+    body: bytearray, limit: int, allow_empty_checkpoint: bool, model: str
+) -> tuple[str | None, str, bool, bool, list[tuple[str, Any]]]:
+    """Validate before applying sub-budgets. Keep large histories off the event loop."""
     payload = _parse_json(body, limit)
+    _options(payload)
+    requested_model = _model(payload, model)
+    if requested_model == IMAGE_MODEL:
+        raise ProtocolError("Use the Images API for dots-image.", param="model")
+    stream = payload.get("stream", False)
+    if not isinstance(stream, bool):
+        raise ProtocolError("stream must be a boolean.", param="stream")
+    options = payload.get("stream_options")
+    if options is not None and not isinstance(options, dict):
+        raise ProtocolError("stream_options must be an object.", param="stream_options")
+    include_usage = (options or {}).get("include_usage", False)
+    if not isinstance(include_usage, bool):
+        raise ProtocolError(
+            "include_usage must be a boolean.", param="stream_options.include_usage"
+        )
     messages = payload.get("messages")
-    summary = is_pi_summary(messages)
-    if summary:
+    if is_pi_summary(messages):
         if len(body) > (MAX_PI_SUMMARY_BYTES if allow_empty_checkpoint else MAX_REQUEST_BYTES):
             raise ProtocolError("Request body too large.", status_code=413)
         if not allow_empty_checkpoint:
@@ -142,11 +156,13 @@ def _parse_chat(
                 param="messages",
                 code="pi_compaction_disabled",
             )
-        return payload, True
-    # The larger Chat budget is for inline images, including those in ignored history.
+        return None, requested_model, stream, include_usage, []
+
+    parts = []
+    text = latest_chat_text(payload, images=parts if limit == IMAGE_BODY_BYTES else None)
+    # Only inline images, including those in ignored history, allow a larger body.
     if len(body) > MAX_REQUEST_BYTES and (
         limit != IMAGE_BODY_BYTES
-        or not isinstance(messages, list)
         or not any(
             has_inline_image(part)
             for message in messages
@@ -155,7 +171,7 @@ def _parse_chat(
         )
     ):
         raise ProtocolError("Text request exceeds 300 KiB.", status_code=413)
-    return payload, False
+    return text, requested_model, stream, include_usage, parts
 
 
 def _empty_checkpoint(model: str, stream: bool, include_usage: bool):
@@ -378,7 +394,8 @@ def create_openai_connector(
     push_consumers: set[str] = set()
     # Bound peak memory during large JSON parsing, uploads and result retrieval. Never
     # hold a slot while waiting for Dot: a later request can supersede this one.
-    preparation_slots = asyncio.Semaphore(2)
+    image_pool = PreparationPool()
+    chat_pool = image_pool if chat_images else PreparationPool()
     images_enabled = image_generations or image_edits
     storage = None
     if chat_images or images_enabled:
@@ -451,30 +468,15 @@ def create_openai_connector(
     async def prepare_chat(request: Request):
         body = await _read_body(request, chat_limit)
         if len(body) > MAX_REQUEST_BYTES:
-            payload, summary = await to_thread.run_sync(
-                _parse_chat, body, chat_limit, allow_empty_checkpoint
+            parsed = await run_preparation(
+                _parse_chat, body, chat_limit, allow_empty_checkpoint, model
             )
         else:
-            payload, summary = _parse_chat(body, chat_limit, allow_empty_checkpoint)
+            parsed = _parse_chat(body, chat_limit, allow_empty_checkpoint, model)
         del body
-        _options(payload)
-        requested_model = _model(payload, model)
-        if requested_model == IMAGE_MODEL:
-            raise ProtocolError("Use the Images API for dots-image.", param="model")
-        stream = payload.get("stream", False)
-        if not isinstance(stream, bool):
-            raise ProtocolError("stream must be a boolean.", param="stream")
-        options = payload.get("stream_options")
-        if options is not None and not isinstance(options, dict):
-            raise ProtocolError("stream_options must be an object.", param="stream_options")
-        if summary:
-            # An empty checkpoint lets Pi retain its own configured tail. No
-            # conversation, attachment, idempotency key or receipt reaches Dot.
-            return None, requested_model, stream, bool(options and options.get("include_usage")), []
-        parts = []
-        text = latest_chat_text(payload, images=parts if chat_images else None)
-        images = await to_thread.run_sync(decode_chat_images, parts) if parts else []
-        return text, requested_model, stream, bool(options and options.get("include_usage")), images
+        text, requested_model, stream, include_usage, parts = parsed
+        images = await run_preparation(decode_chat_images, parts) if parts else []
+        return text, requested_model, stream, include_usage, images
 
     async def image_result(request_id: str, input_ids: list[str]):
         assert storage is not None
@@ -483,9 +485,9 @@ def create_openai_connector(
                 result = await bridge_client.wait_for_reply(request_id, timeout=reply_timeout)
                 if result.get("request_id") != request_id:
                     raise BridgeError("invalid_response", "Reply request ID mismatch.", 502)
-                async with preparation_slots:
+                async with image_pool.slots:
                     encoded = await storage.result(result, input_ids)
-                    response = await to_thread.run_sync(
+                    response = await run_preparation(
                         JSONResponse, {"created": int(time.time()), "data": [{"b64_json": encoded}]}
                     )
                     response.headers["X-Dots-Request-ID"] = request_id
@@ -503,12 +505,13 @@ def create_openai_connector(
             key = _idempotency_key(request)
             input_ids = []
             if edit:
-                async with preparation_slots:
+                async with image_pool.admit(request, IMAGE_BODY_BYTES):
                     prompt, references = await edit_input(request)
                     key, input_ids = await upload(references, key)
                     del references
             else:
-                prompt = image_prompt(_parse_json(await _read_body(request, MAX_REQUEST_BYTES)))
+                async with image_pool.admit(request, MAX_REQUEST_BYTES):
+                    prompt = image_prompt(_parse_json(await _read_body(request, MAX_REQUEST_BYTES)))
             request_id = await enqueue(prompt, IMAGE_MODEL, protocol, key, input_ids)
             _log_lifecycle(
                 "request_accepted",
@@ -546,7 +549,7 @@ def create_openai_connector(
         try:
             _authorize(request, api_key)
             key = _idempotency_key(request)
-            async with preparation_slots if chat_limit > MAX_REQUEST_BYTES else nullcontext():
+            async with chat_pool.admit(request, chat_limit):
                 text, requested_model, stream, include_usage, references = await prepare_chat(
                     request
                 )

@@ -145,6 +145,7 @@ def _plan(db, selection: Selection, owner: str, now: float) -> dict:
     detach = set()
     missing = 0
     before = selection.before.timestamp() if selection.before is not None else None
+    preview = {}
     if before is not None:
         for row in db.execute("SELECT * FROM messages WHERE created_at<?", (before,)):
             key = row["request_id"]
@@ -152,16 +153,28 @@ def _plan(db, selection: Selection, owner: str, now: float) -> dict:
                 active.add(key)
             elif _latest_activity(db, row) < before:
                 requests.add(key)
-        receipts.update(
-            row[0]
-            for row in db.execute(
-                """
-            SELECT r.id FROM received_messages r LEFT JOIN messages m USING(request_id)
-            WHERE m.request_id IS NULL AND r.received_at<?
-        """,
-                (before,),
-            )
+        # A cursor is a delivery checkpoint, not evidence that a person read a
+        # push. Surface potential backlog without creating or advancing consumers.
+        cursors = dict(
+            db.execute("SELECT channel, min(cursor) FROM received_consumers GROUP BY channel")
         )
+        pushes = unconfirmed = 0
+        for row in db.execute(
+            """
+            SELECT r.id, r.kind, r.channel, r.sequence
+            FROM received_messages r LEFT JOIN messages m USING(request_id)
+            WHERE m.request_id IS NULL AND r.received_at<?
+            """,
+            (before,),
+        ):
+            receipts.add(row["id"])
+            if row["kind"] == "push":
+                pushes += 1
+                relevant = (cursors.get(None), cursors.get(row["channel"]))
+                low = min((value for value in relevant if value is not None), default=0)
+                if low < row["sequence"]:
+                    unconfirmed += 1
+        preview = {"pushes": pushes, "unconfirmed_pushes": unconfirmed}
 
     references = _references(db) if any(t.artifact_id for t in selection.targets) else {}
     for target in selection.targets:
@@ -250,6 +263,7 @@ def _plan(db, selection: Selection, owner: str, now: float) -> dict:
         "uploads": uploads,
         "missing": missing,
         "before": before,
+        "preview": preview,
     }
 
 
@@ -259,6 +273,11 @@ def _counts(plan: dict) -> dict:
         **{key: plan[key] for key in ("active", "shared", "uploads", "missing")},
         "pending_files": 0,
     }
+
+
+def _preview_counts(plan: dict) -> dict:
+    # Older, already saved plans have no push breakdown. Never imply it was zero.
+    return {**_counts(plan), **plan.get("preview", {})}
 
 
 def _detach(db, kind: str, key: str, artifact: str) -> bool:
@@ -384,14 +403,16 @@ class Maintenance:
                         "maintenance_conflict", "This operation ID has another scope.", 409
                     )
                 return (
-                    json.loads(row["result"]) if row["result"] else _counts(json.loads(row["plan"]))
+                    json.loads(row["result"])
+                    if row["result"]
+                    else _preview_counts(json.loads(row["plan"]))
                 )
             plan = _plan(db, selection, self.owner, time.time())
             db.execute(
                 "INSERT INTO maintenance_operations VALUES (?, ?, ?, NULL)",
                 (ident, encoded, json.dumps(plan)),
             )
-            return _counts(plan)
+            return _preview_counts(plan)
 
         return await self.store.run(preview)
 
