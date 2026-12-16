@@ -8,6 +8,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from dots_bridge.app import create_app
 from dots_bridge.bridge import DotsBridge
 from dots_bridge.config import Settings
 from dots_bridge.errors import BridgeError
@@ -243,6 +244,50 @@ async def test_multiple_subscriptions_require_target_and_channels_filter_destina
     with pytest.raises(BridgeError) as caught:
         await bridge.send_message("mismatched", channel="avatar", subscription_id=first["id"])
     assert caught.value.code == "no_subscription"
+
+
+async def test_native_trace_across_retry_and_reply(
+    settings, callback, clock, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("DOTS_TRACE_DIR", str(tmp_path))
+    bridge = DotsBridge(settings, webhook_post=callback)
+    await subscribe(bridge)
+    app = create_app(settings, bridge=bridge)
+    ref = "D0123456789ab"
+    headers = {"Authorization": "Bearer " + settings.api_key, "X-Pi-Dots-Trace": ref}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as client:
+        sent = await client.post(
+            "/api/messages", headers=headers, json={"text": "private question"}
+        )
+        assert sent.status_code == 202
+        rid = sent.json()["request_id"]
+    callback.outcomes.append(503)
+    assert await bridge.process_next()
+    clock.advance(3)
+    assert await bridge.process_next()
+    assert all(
+        ref.encode() not in e["body"] and ref not in str(e["headers"]) for e in callback.events
+    )
+    await bridge.send_to_app("private answer", kind="reply", request_id=rid)
+    await bridge.close()
+    raw = (tmp_path / "trace.jsonl").read_text()
+    assert "private" not in raw and settings.api_key not in raw and "http" not in raw
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert all(row["request_id"] == rid for row in rows)
+    assert [row["event"] for row in rows] == [
+        "enqueued",
+        "accepted",
+        "claimed",
+        "webhook",
+        "claimed",
+        "webhook",
+        "reply_in",
+        "reply_saved",
+    ]
+    assert rows[1]["ref"] == ref
+    assert rows[3]["retry_ms"] == 1000 and rows[5]["status"] == 202
 
 
 async def test_event_correlates_request_metadata_and_webhook_receipt_is_separate_from_reply(

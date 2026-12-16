@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import urlsplit
 
@@ -168,6 +169,7 @@ def create_app(
         return JSONResponse({"subscriptions": await bridge.list_subscriptions()})
 
     async def submit(request: Request):
+        started = time.monotonic()
         authorize(request)
         payload = await parse_json(request)
         try:
@@ -176,7 +178,14 @@ def create_app(
             raise BridgeError(
                 "invalid_message", "Invalid message fields or attachment references.", 422
             ) from None
-        return JSONResponse(await bridge.submit(message), status_code=202)
+        ref = request.headers.get("x-pi-dots-trace", "")
+        try:
+            result = await bridge.submit(message)
+        except Exception:
+            bridge.trace.emit("submit_failed", None, ref=ref, start=started)
+            raise
+        bridge.trace.emit("accepted", result["request_id"], ref=ref, start=started)
+        return JSONResponse(result, status_code=202)
 
     async def parse_json(request: Request):
         if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":

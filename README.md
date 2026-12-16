@@ -606,6 +606,8 @@ Progress updates do not extend the wait. A wait timeout does not cancel an alrea
 
 ## 🛠️ Operations
 
+Set `DOTS_TRACE_DIR` on the Bridge server to collect request timings. The default is off. The active `trace.jsonl` and its previous generation each hold up to 50 MB. See the [deployment notes](DEPLOYMENT.md) for service log rotation.
+
 - **Start and stop** — The quick-start commands run in the foreground. Run the bridge with one worker. Novia uses the VPS service manager. [VPS runbook](DEPLOYMENT.md#启停与验收)
 - **Persistence** — SQLite stores requests, receipts, OAuth state, subscriptions, and consumer checkpoints. Pending deliveries resume after a restart.
 - **Backups** — Keep the configuration and SQLite database. Message bodies, replies, and metadata are not encrypted at rest by the bridge.
@@ -651,7 +653,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.7.6-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.7.7-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

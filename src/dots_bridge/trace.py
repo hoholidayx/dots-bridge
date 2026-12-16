@@ -1,0 +1,71 @@
+"""Opt-in timings for the native bridge. Only pass generated IDs and numeric measurements."""
+
+import asyncio
+import json
+import os
+import re
+import time
+from pathlib import Path
+from queue import Full, Queue
+from threading import Thread
+
+from .rotation import append
+
+
+class Trace:
+    def __init__(self):
+        self.directory = os.getenv("DOTS_TRACE_DIR")
+        self.queue: Queue[dict | None] = Queue(256)
+        self.thread: Thread | None = None
+        self.dropped = 0
+
+    def emit(
+        self,
+        event: str,
+        request_id: str | None,
+        *,
+        ref: str = "",
+        receipt: str = "",
+        start: float | None = None,
+        **metrics: int | None,
+    ):
+        if not self.directory:
+            return
+        row = {"at": time.time_ns() // 1_000_000, "event": event, **metrics}
+        if request_id and re.fullmatch(r"req_[0-9a-f]{32}", request_id):
+            row["request_id"] = request_id
+        if re.fullmatch(r"D[0-9a-f]{12}", ref):
+            row["ref"] = ref
+        if receipt:
+            row["receipt"] = receipt
+        if start is not None:
+            row["ms"] = round((time.monotonic() - start) * 1000)
+        try:
+            if self.thread is None:
+                writer = Thread(target=self._write, args=(Path(self.directory),), daemon=True)
+                writer.start()
+                self.thread = writer
+            self.queue.put_nowait(row)
+        except (Full, RuntimeError, OSError):
+            self.dropped += 1
+
+    def _write(self, directory: Path):
+        while (row := self.queue.get()) is not None:
+            lost = self.dropped
+            if lost:
+                row["dropped"] = lost
+            try:
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                line = json.dumps(row, separators=(",", ":")).encode() + b"\n"
+                if len(line) > 4096:
+                    raise ValueError("Trace record too large")
+                append(directory / "trace.jsonl", line, files=2, jsonl=True)
+                self.dropped -= lost
+            except (ImportError, OSError, ValueError, TypeError):
+                self.dropped += 1
+
+    async def close(self):
+        if self.thread:
+            await asyncio.to_thread(self.queue.put, None)
+            await asyncio.to_thread(self.thread.join, 2)
+            self.thread = None

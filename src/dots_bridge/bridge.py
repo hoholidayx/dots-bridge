@@ -36,6 +36,7 @@ from .models import (
 )
 from .receiver import ReceivedDispatcher
 from .store import Store, public_message
+from .trace import Trace
 from .webhooks import post_webhook, signed_body, signing_key, validate_url
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class DotsBridge:
             if webhook_post is None
             else webhook_post
         )
+        self.trace = Trace()
         self._worker: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._has_received_handlers = False
@@ -120,6 +122,7 @@ class DotsBridge:
             with suppress(asyncio.CancelledError):
                 await self._worker
             self._worker = None
+        await self.trace.close()
 
     def on_received(self, handler):
         """Register a sync or async handler for replies and push messages.
@@ -405,6 +408,7 @@ class DotsBridge:
             raise BridgeError(
                 "subscription_required", "Multiple dots match; supply subscription_id.", 409
             )
+        started = time.monotonic()
         now = time.time()
         request_id, event_id = "req_" + uuid4().hex, "evt_" + uuid4().hex
         event = {
@@ -448,6 +452,9 @@ class DotsBridge:
             verified_artifacts=verified,
         )
         result = self._check_idempotency(row, fingerprint)
+        self.trace.emit(
+            "enqueued", result["request_id"], start=started, images=len(message.artifact_ids)
+        )
         self._wake.set()
         return result
 
@@ -481,6 +488,7 @@ class DotsBridge:
         result = await self.store.save_progress(
             progress.request_id, progress.text, idempotency_key=progress.idempotency_key
         )
+        self.trace.emit("progress", request_id, sequence=result["sequence"])
         self._receiver.notify()
         return result
 
@@ -498,6 +506,7 @@ class DotsBridge:
         result = await self.store.cancel_request(
             cancellation.request_id, superseded_by=cancellation.superseded_by
         )
+        self.trace.emit("cancel", request_id, sequence=result["sequence"])
         self._receiver.notify()
         return result
 
@@ -529,11 +538,20 @@ class DotsBridge:
                 "Invalid message content or fields for the selected kind.",
                 422,
             ) from None
+        started = time.monotonic()
+        self.trace.emit(message.kind + "_in", message.request_id, images=len(message.artifact_ids))
         await self.initialize()
         if message.kind == "reply":
             result = await self._send_reply(message)
         else:
             result = await self._send_push(message)
+        self.trace.emit(
+            message.kind + "_saved",
+            message.request_id,
+            start=started,
+            receipt=result["id"],
+            sequence=result["sequence"],
+        )
         self._receiver.notify()
         return result
 
@@ -547,7 +565,9 @@ class DotsBridge:
             )
             if existing is not None:
                 return existing
+            verify = time.monotonic()
             verified = await self._artifact_service().verify_for_send(message.artifact_ids)
+            self.trace.emit("attachment_verified", request_id, start=verify)
         return await self.store.save_reply(
             request_id, message.text, artifact_owner=self.owner_user_id, verified_artifacts=verified
         )
@@ -599,6 +619,8 @@ class DotsBridge:
         row = await self.store.claim(self.settings.max_delivery_attempts)
         if row is None:
             return False
+        rid = row["request_id"]
+        self.trace.emit("claimed", rid, attempt=row["attempts"])
         sub = await self.store.subscription(row["subscription_id"])
         if not sub or sub["expires_at"] <= time.time():
             await self.store.delivery_result(
@@ -613,6 +635,7 @@ class DotsBridge:
         )
         status_code = None
         retry_after = None
+        started = time.monotonic()
         try:
             body, headers = signed_body(
                 sub["id"],
@@ -624,6 +647,9 @@ class DotsBridge:
             response = await self.webhook_post(destination["url"], body, headers)
             status_code = response.status_code
             if response.is_success:
+                self.trace.emit(
+                    "webhook", rid, start=started, attempt=row["attempts"], status=status_code
+                )
                 await self.store.delivery_result(
                     row["request_id"], "accepted", status_code, None, time.time()
                 )
@@ -646,6 +672,14 @@ class DotsBridge:
                 delay = max(delay, min(3600, max(0, wait)))
             except (ValueError, TypeError, OverflowError):
                 pass
+        self.trace.emit(
+            "webhook",
+            rid,
+            start=started,
+            attempt=row["attempts"],
+            status=status_code,
+            retry_ms=round(delay * 1000) if retry else None,
+        )
         await self.store.delivery_result(
             row["request_id"],
             "queued" if retry else "failed",

@@ -71,6 +71,21 @@ flowchart TB
 
 三个运行目录的 `service` 和 Bridge 目录的 `openai-service` 脚本均支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
 
+## 0.7.7 链路追踪与日志轮转
+
+在 VPS 的 `/root/workspace/dots-bridge` 下操作。沿用 0.7.6 的 schema 7、原配置与免密入口。先按升级流程构建并验证候选包。以下安装器只调整四个已有管理脚本的输出和 Bridge 追踪开关，可重复运行。更新 `openai-service` 等脚本后再运行一次。
+
+```bash
+python3 -I source/scripts/vps-logs.py
+touch runtime/trace-enabled
+```
+
+等在途请求清空。按 Cloudflared、OpenAI Connector、Bridge、Mihomo 的顺序停止，切换候选环境，再反序启动。逐个执行原管理脚本的 `status`，确认监听、健康状态和读日志管道的进程。后者继承忽略 SIGHUP 的设置，在独立会话中读取服务的标准输出和错误，服务退出后随 EOF 结束。每个服务的原日志和后缀 `.1`～`.4` 合计最多 5 份。按二进制块在写入前轮转，每个文件上限 50,000,000 字节，四个服务共 1 GB。磁盘写入失败时丢弃日志并继续读取管道。
+
+`runtime/trace-enabled` 存在时，启动脚本给 Bridge 设置 `DOTS_TRACE_DIR`。在 `runtime/data/trace/trace.jsonl` 与 `.1` 按请求 ID 查看建单、Webhook、进度、回复到达、附件核对和回执提交时间。每份最多 50 MB。默认关闭，不写消息与地址。Pi 端独立开启 `features.trace`，三份日志位于 Mac 的 `~/.pi-dots/logs/`。两端追踪共 250 MB，加四个服务输出共 1.25 GB，不含业务数据。Pi 通过可选的 `X-Pi-Dots-Trace` 发送本地编号，不影响投递或写入 Dot 事件。
+
+仅关闭服务端追踪时，删除空标志文件 `runtime/trace-enabled` 并重启 Bridge。退回 0.7.6 时保留当前数据和配置，可继续独立使用轮转。若需恢复原输出方式，在切换源码前先执行 `python3 -I source/scripts/vps-logs.py --remove`，再按同样顺序重启。已有日志继续保留。
+
 ## Bridge 安装和更新
 
 **升级前核对运行包与源码。** 2026-12-15 已修复 VPS 源码落后运行包的问题。先将旧检出 `e98ff0d` 快进到 `6bdd998`，比对 0.7.2 的全部 Python 文件，再升级至 0.7.3。先核对服务、已安装版本与目标提交，保留可回退的运行包，确认源码已切换至目标版本后再更新环境。
@@ -412,7 +427,7 @@ VPS 按类别合计 `runtime/releases/` 和 `runtime/backups/` 中的副本。�
 
 清理前后两个服务 PID 不变，回环健康检查通过，经 NAS HTTPS 访问 `/health`、`/v1/models` 和 `/api/subscriptions` 均返回 200。未改动运行库、在线配置和 R2 数据。
 
-### 从当前 0.7.6 恢复
+### 从 0.7.6 恢复
 
 VPS 保留 `runtime/releases/dots_bridge-0.7.6-py3-none-any.whl`，包和在用环境的 25 个 Python 文件均与 `c352ef2` 一致。**最新数据库快照取自升级至 0.7.5 之前**，不包含此后新增的回执。0.7.6 未新增数据快照。优先保留最新库和当前配置，安装包只能恢复应用。
 
