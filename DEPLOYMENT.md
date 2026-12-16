@@ -357,13 +357,13 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 /root/workspace/dots-bridge/runtime/cleanup --apply <operation_id>
 ```
 
-**保留和恢复边界。** Bridge 保存投递及收件副本，Dot 保管对话上下文。项目未配置定时清理。沿用 CLI 的 30 天作为人工预览起点，实际保留期由所有者按恢复需求确定，未执行清理的记录可能长期存在。下表是运维建议，未改变生产配置或现有备份。
+**保留和恢复边界。** Bridge 保存投递及收件副本，Dot 保管对话上下文。项目未配置定时清理。沿用 CLI 的 30 天作为人工预览起点，实际保留期由所有者按恢复需求确定，未执行清理的记录可能长期存在。运行数据的清理和备份轮换分别执行。
 
 | 范围 | 访问及加密 | 保留、责任和恢复 |
 | --- | --- | --- |
 | VPS SQLite、WAL 及其他伴随文件 | 服务账户和获授权运维可读取正文、事件 JSON、回复、推送、metadata、游标和附件信息。Fernet 保护回调地址与密钥，正文没有应用层加密。 | 运维按 30 天预览并核对未处理数据，批准后按编号清理。逻辑删除不保证覆盖 WAL 或空闲页。用一致的库快照与原 `storage_key` 恢复。 |
 | 私有 R2 原件 | 存储管理员、获授权服务及有效签名链接持有者可按各自权限访问。Bridge 上传前未加密原件，存储端加密与生命周期须由桶管理员核实。 | 上传授权 600 秒，过期不删除文件。运维随记录清理核对引用和授权，已删原件只能从独立对象备份恢复。不要按对象年龄单独扫桶。 |
-| 发布快照、数据库及对象备份 | 仅运维授权人员访问。建议独立加密并限制解密权限。备份可能含完整消息和凭据。 | 建议按 30 天轮换并保留最近一套已验证的可用恢复集，单独确认后再淘汰。可恢复范围以实际匹配的快照和对象为准，未验证备份不承诺恢复窗口。 |
+| 发布快照、数据库及对象备份 | 仅运维授权人员访问。建议独立加密并限制解密权限。备份可能含完整消息和凭据。 | 每类最多保留 3 份。建议发布时和每隔 30 天清点一次，核对恢复依赖并验证最新恢复集后，再按批准范围淘汰旧副本。 |
 | 服务与代理日志 | Connector 记录请求 ID、耗时和错误类别。NAS 站点及 VPS 连接器配置关闭访问日志，错误日志、隧道和代理日志仍需各自核查。 | 由对应主机运维限制读取，建议保留 7 天后轮换。不要记录正文、授权头或签名链接。日志无法还原消息。 |
 
 **执行前核对。** `cleanup --days 30` 保存候选范围，不删除内容。按最后活动和截止时间选择终态请求及关联回执，另包含旧推送、独立回执和可清理对象。检查 `active`、`uploads`、现存引用及各接收端待处理记录。`shared` 不是全桶共享对象总数。
@@ -375,6 +375,48 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。
 
 ## 备份与恢复
+
+### 2026-12-16 备份清点与清理
+
+VPS 按类别合计 `runtime/releases/` 和 `runtime/backups/` 中的副本。运行文件、SQLite 伴随文件、安装包和 Git 历史不计入副本数。
+
+| 类别 | 清理前 → 清理后 | 保留依据 |
+| --- | --- | --- |
+| VPS 数据库快照 | 9 → 3 | 保留 12 月 15 日三次切换前的 schema 7 数据库 |
+| VPS Bridge 配置 | 8 → 3 | 每套保留与快照匹配的 `bridge-before.toml` |
+| VPS Python 环境 | 4 → 3 | 保留 0.7.2、0.7.3、0.7.4 及配套脚本，删除 0.6.0 |
+| NAS Nginx 配置备份 | 2 → 1 | 保留 `before-v1-4aeca65`，可在撤回图片和聊天入口时对照原有宿主路由 |
+| 旧 Mac 收件服务迁移副本 | 2 → 0 | 服务已退役，两份逐文件一致，待发、待归档和未读均为零 |
+
+**VPS 保留清单**（相对 `runtime/releases/`）
+
+| 升级目录 | 可回退版本与源码 | 数据库 |
+| --- | --- | --- |
+| `bridge-0.7.5-a259828-20261215/` | 0.7.4 · `dce0b07` | `bridge-before.sqlite3` |
+| `bridge-0.7.4-466e0f0-20261215/` | 0.7.3 · `cd16422` | `bridge-before.sqlite3` |
+| `bridge-0.7.3-4aeca65-20261215/` | 0.7.2 · `6bdd998` | `bridge-before-upgrade.sqlite3` |
+
+**已删除的目录和文件**
+
+- VPS `runtime/backups/` 下的 `pre-457909a`、`pre-457909a-retry`、`pre-457909a-final` 和 `pre-r2-production-0eea218`。前三份是附件升级前的 schema 5 快照，最后一份仅有投产前配置。清理后该目录为空。
+- VPS `runtime/releases/` 下的 `host-mcp-78573f0`、`management-0.7.1-20261204` 和 `attachments-0.7.2-6bdd998` 及所含旧包。前两套是 schema 6，后一套是更早的 schema 7。已核实旧提交可从 Git 取得。现场没有可直接回退到 schema 6 的快照。
+- NAS `/etc/nginx/conf.d/dots-bridge.conf.pre-host-mcp-78573f0` 缺少宿主 MCP 路由，已删除。现用配置和保留的旧配置分别通过 `nginx -t`。保留版本还包含旧的 IP 规则，回退时只取所需差异。
+- Mac 本机 `runtime/backup/` 与 Novia 私有运维库 `my_services/dots-bridge/` 下的 `dots-before-host-mcp-78573f0/` 均已移除，各 19 个文件。私有库以删除提交移除跟踪，未重写历史，旧提交仍可能含凭据。后续运行备份存放在仓库外。
+- Mac 源码目录清除了 `build/acceptance/2026-12-15/` 的 5 张无引用验收图、已退役的 `local-service/`（约 131 MiB）、项目其余 7 个 `.pytest_cache`、`.ruff_cache` 和 `__pycache__` 目录、`dist/` 的 0.7.2、0.7.3、0.7.5 共 6 个旧包。本机标为 0.7.2 的构建包含开发中的图片代码，回退使用上表核对过的 VPS 环境。保留项目 `.venv` 和 Pi 测试夹具。
+
+**恢复核验**
+
+清理前对 9 份 SQLite 快照执行完整性、外键、存储密钥和订阅解密检查，解析 8 份配置并核对密钥。淘汰快照中的请求、回执和附件 ID 均可在运行库或保留快照中找到。逐一比对三套保留环境与 Git 中的应用源码，在 VPS 内存临时目录用各自旧版和当前 0.7.6 初始化快照副本并复查完整性，随后移除测试副本。测试未调用 Dot 或下载 R2 原件。
+
+**在线核验**
+
+清理前后两个服务 PID 不变，回环健康检查通过，经 NAS HTTPS 访问 `/health`、`/v1/models` 和 `/api/subscriptions` 均返回 200。未改动运行库、在线配置和 R2 数据。
+
+### 从当前 0.7.6 恢复
+
+VPS 保留 `runtime/releases/dots_bridge-0.7.6-py3-none-any.whl`，包和在用环境的 25 个 Python 文件均与 `c352ef2` 一致。**最新数据库快照取自升级至 0.7.5 之前**，不包含此后新增的回执。0.7.6 未新增数据快照。优先保留最新库和当前配置，安装包只能恢复应用。
+
+若要退回 0.7.5，检出 `a259828`，使用该版本的锁文件重建环境。退回 0.7.5 及更早版本都需先恢复非空 API 密钥，使用宿主 MCP 时还需配置有效的令牌摘要，协调 NAS 转发认证头和客户端凭据。保留原存储密钥，按目标版本核对启动脚本。按升级流程停启并验证接口，勿直接用旧库覆盖新回执。
 
 ### 0.7.5 回退至 0.7.4
 
@@ -400,13 +442,9 @@ VPS 备份目录为 `runtime/releases/bridge-0.7.5-a259828-20261215/`。内含 `
 ### 常规备份
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
-- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。升级到 Bridge 0.7.1 会把 SQLite 迁移到 schema 7。退回只支持 schema 6 的版本前先保全当前库，再使用升级前快照，核对快照之后产生的回执。
+- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。当前恢复点均使用 schema 7。
 - R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端保管 NAS 信任证书。
 
-### 旧 Mac 数据恢复
+### Mac 现用文件
 
-Novia 的旧 Mac 收件服务和回环转发已退役，原 `services/runtime/dots-local-service/` 与 `services/runtime/dots-bridge/` 已移除。当前 Mac 的 `host.token` 已清空，`nas.crt` 位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/`。目录迁移后核对使用这些文件的客户端配置。下列备份属于更早的收件服务，与已清除的 Orca 工作台数据分开。
-
-切换备份包含旧 SQLite 收件库、附件、中转配置和凭据，保存在 `/Volumes/WorkSSD/projects/my-services/runtime/backup/dots-before-host-mcp-78573f0/`。Mac 上的第二份副本位于 `~/.orca/bots/novia/hoho-person-workspace/my_services/dots-bridge/dots-before-host-mcp-78573f0/`。两份均保留在本机私有目录中。
-
-需要读取旧记录或恢复旧服务时，可在独立目录检出 `19cf786`，使用备份中的数据库、附件及配置。若需重新迁移旧数据，先确认本地待发和未读均已处理，再用最后已处理回执的 VPS 序号初始化新消费游标。[旧版本的恢复与管理步骤](https://github.com/hoholidayx/dots-bridge/blob/19cf786fb0a3391a232971ae7d3bb1fc3a5eabd9/local-service/README.md#备份与恢复)
+旧收件服务和回环转发已退役。当前宿主通过 NAS 访问 VPS，信任证书位于 `/Volumes/WorkSSD/projects/my-services/runtime/dots-host-mcp/nas.crt`，`host.token` 为空。恢复现用服务无需旧收件库。
