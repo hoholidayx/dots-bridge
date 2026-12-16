@@ -73,6 +73,19 @@ flowchart TB
 
 ## 0.7.7 链路追踪与日志轮转
 
+**2026-12-17 上线核对。** VPS 已部署 Bridge 0.7.7 应用提交 `5469014`，27 个 Python 文件与检出源码一致。独立验收 Bot 安装 pi-dots `80e3edc`，仅该 Bot 开启 `features.trace`。Bridge 追踪开关已打开，四个启动脚本均已应用轮转。重启后在另一 SSH 会话核对所有服务与读管道进程处于独立会话，标准输入输出已脱离终端。Mihomo 自行处理 SIGHUP，其他三个服务和四个读取进程忽略该信号。Mac 通过 NAS 访问健康检查、订阅和模型目录均返回 200。未改变原配置、数据库结构或服务托管方式。
+
+桌面单聊 T9R 与 I8R 各投递一次、回执一条，Orca 从受理到正文写入分别为 22.148、62.236 秒。Webhook 成功至回复到达分别为 17.093、57.072 秒，回图的附件核对为 595 毫秒。按本地编号查两端时间线，可在 pi-dots 安装目录执行下列命令，SSH 目标替换为已有的 VPS 管理连接。
+
+```bash
+node --experimental-strip-types src/trace-report.ts --summary
+ssh bridge-host 'cd /root/workspace/dots-bridge/runtime/data/trace || exit 1
+  if test -f trace.jsonl.1; then cat trace.jsonl.1; fi
+  cat trace.jsonl' | node --experimental-strip-types src/trace-report.ts D0123456789ab --bridge
+```
+
+生产容量在临时目录实测。260 MB 服务输出最多 5 份，104 MB 的服务端追踪最多 2 份，单文件不超过 50 MB。原 0.7.6 回退包仍在 `runtime/releases/`，恢复时沿用现有数据。
+
 在 VPS 的 `/root/workspace/dots-bridge` 下操作。沿用 0.7.6 的 schema 7、原配置与免密入口。先按升级流程构建并验证候选包。以下安装器只调整四个已有管理脚本的输出和 Bridge 追踪开关，可重复运行。更新 `openai-service` 等脚本后再运行一次。
 
 ```bash
