@@ -5,9 +5,9 @@ import json
 import os
 import re
 import time
+from collections import deque
 from pathlib import Path
-from queue import Full, Queue
-from threading import Thread
+from threading import Condition, Thread
 
 from .rotation import append
 
@@ -15,7 +15,9 @@ from .rotation import append
 class Trace:
     def __init__(self):
         self.directory = os.getenv("DOTS_TRACE_DIR")
-        self.queue: Queue[dict | None] = Queue(256)
+        self.queue: deque[dict] = deque(maxlen=256)
+        self._wake = Condition()
+        self._closing = False
         self.thread: Thread | None = None
         self.dropped = 0
 
@@ -40,18 +42,32 @@ class Trace:
             row["receipt"] = receipt
         if start is not None:
             row["ms"] = round((time.monotonic() - start) * 1000)
-        try:
+        with self._wake:
+            if len(self.queue) == self.queue.maxlen:
+                self.dropped += 1
+                return
             if self.thread is None:
-                writer = Thread(target=self._write, args=(Path(self.directory),), daemon=True)
-                writer.start()
+                try:
+                    writer = Thread(target=self._write, args=(Path(self.directory),), daemon=True)
+                    writer.start()
+                except (RuntimeError, OSError):
+                    self.dropped += 1
+                    return
                 self.thread = writer
-            self.queue.put_nowait(row)
-        except (Full, RuntimeError, OSError):
-            self.dropped += 1
+            # An emit during a timed-out close reuses the writer still draining this queue.
+            self._closing = False
+            self.queue.append(row)
+            self._wake.notify()
 
     def _write(self, directory: Path):
-        while (row := self.queue.get()) is not None:
-            lost = self.dropped
+        while True:
+            with self._wake:
+                self._wake.wait_for(lambda: self.queue or self._closing)
+                if not self.queue:
+                    self.thread = None
+                    return
+                row = self.queue.popleft()
+                lost, self.dropped = self.dropped, 0
             if lost:
                 row["dropped"] = lost
             try:
@@ -60,12 +76,15 @@ class Trace:
                 if len(line) > 4096:
                     raise ValueError("Trace record too large")
                 append(directory / "trace.jsonl", line, files=2, jsonl=True)
-                self.dropped -= lost
             except (ImportError, OSError, ValueError, TypeError):
-                self.dropped += 1
+                with self._wake:
+                    self.dropped += lost + 1
 
     async def close(self):
-        if self.thread:
-            await asyncio.to_thread(self.queue.put, None)
-            await asyncio.to_thread(self.thread.join, 2)
-            self.thread = None
+        with self._wake:
+            writer = self.thread
+            if writer is None:
+                return
+            self._closing = True
+            self._wake.notify()
+        await asyncio.to_thread(writer.join, 2)

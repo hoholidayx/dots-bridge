@@ -125,7 +125,7 @@ python3 -I source/scripts/vps-logs.py
 touch runtime/trace-enabled
 ```
 
-等在途请求清空。按 Cloudflared、OpenAI Connector、Bridge、Mihomo 的顺序停止，切换候选环境，再反序启动。逐个执行原管理脚本的 `status`，确认监听、健康状态和读日志管道的进程。后者继承忽略 SIGHUP 的设置，在独立会话中读取服务的标准输出和错误，服务退出后随 EOF 结束。每个服务的原日志和后缀 `.1`～`.4` 合计最多 5 份。按二进制块在写入前轮转，每个文件上限 50,000,000 字节，四个服务共 1 GB。磁盘写入失败时丢弃日志并继续读取管道。
+等在途请求清空。按 Cloudflared、OpenAI Connector、Bridge、Mihomo 的顺序停止，切换候选环境，再反序启动。逐个执行原管理脚本的 `status`，确认监听、健康状态和读日志管道的进程。后者继承忽略 SIGHUP 的设置，在独立会话中读取服务的标准输出和错误，服务退出后随 EOF 结束。每个服务按所有者指定的日志上限轮转，当前文件和后缀 `.1`～`.4` 合计最多 5 份。运行日志独立计量。每类最多 3 份的备份约定用于可恢复的环境、配置和数据快照。按二进制块在写入前轮转，每个文件上限 50,000,000 字节，四个服务共 1 GB。磁盘写入失败时丢弃日志并继续读取管道。
 
 `runtime/trace-enabled` 存在时，启动脚本给 Bridge 设置 `DOTS_TRACE_DIR`。在 `runtime/data/trace/trace.jsonl` 与 `.1` 按请求 ID 查看建单、Webhook、进度、回复到达、附件核对和回执提交时间。每份最多 50 MB。默认关闭，不写消息与地址。Pi 端独立开启 `features.trace`，三份日志位于 Mac 的 `~/.pi-dots/logs/`。两端追踪共 250 MB，加四个服务输出共 1.25 GB，不含业务数据。Pi 通过可选的 `X-Pi-Dots-Trace` 发送本地编号，不影响投递或写入 Dot 事件。
 
@@ -435,6 +435,10 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 迁移前的附件从迁移时起重新保护一轮上传授权期限，原先缺少登记时间的附件按迁移时间参加按日期清理。
 
 ## 备份与恢复
+
+### 2026-12-17 发布环境复核
+
+在 VPS 的 `runtime/` 下执行 `find . -name pyvenv.cfg -print`。`releases/` 仍有 0.7.2、0.7.3、0.7.4 三套回退环境。0.7.6 只保留 wheel。`venv/` 是在用的 0.9.0。`run/acceptance-457909a/` 下另有 11 月 11 日的三套 0.7.0 验收环境（`venv`、`venv.failed`、`venv.retry.failed`），合计约 297 MiB。本次只读清点，未改动这些目录。
 
 ### 2026-12-16 备份清点与清理
 

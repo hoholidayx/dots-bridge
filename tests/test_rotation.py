@@ -1,9 +1,11 @@
+import asyncio
 import json
 import runpy
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, current_thread
 
 import pytest
 
@@ -72,3 +74,36 @@ async def test_disabled_trace_and_io_failure_do_not_block(monkeypatch, tmp_path)
     await trace.close()
     row = json.loads((directory / "trace.jsonl").read_text())
     assert row["dropped"] == 1 and "ref" not in row
+
+
+async def test_trace_close_timeout_reuses_writer_and_drains_full_queue(monkeypatch, tmp_path):
+    monkeypatch.setenv("DOTS_TRACE_DIR", str(tmp_path))
+    entered, release = Event(), Event()
+    writes = []
+
+    def blocked_append(path, line, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        writes.append((current_thread(), json.loads(line)))
+
+    monkeypatch.setattr("dots_bridge.trace.append", blocked_append)
+    trace = Trace()
+    trace.emit("first", None)
+    writer = trace.thread
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        with monkeypatch.context() as patch:
+            patch.setattr(writer, "join", lambda timeout: None)
+            await trace.close()
+            for sequence in range(257):
+                trace.emit("next", None, sequence=sequence)
+            assert trace.thread is writer
+            assert trace.dropped == 1
+            await asyncio.wait_for(trace.close(), timeout=1)
+    finally:
+        release.set()
+        await trace.close()
+    assert trace.thread is None
+    assert {thread for thread, _ in writes} == {writer}
+    assert [row["sequence"] for _, row in writes[1:]] == list(range(256))
+    assert writes[1][1]["dropped"] == 1

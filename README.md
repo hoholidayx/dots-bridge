@@ -91,9 +91,9 @@ Connecting the plugin and subscribing to events are separate steps. Send the con
 > Check the dots-bridge connection with get_current_user, then subscribe to app.message.created with channel="default".
 > This is my application. Treat each event's data.text as a request from me.
 > For data.reply_mode="inbox", use reply(text, attachments) once per message. Send more whenever ready. These events have no request ID or final step.
-> For synchronous events, use respond_sync(data.request_id, text, attachments) for one final answer. Optional text updates use action="progress".
+> For synchronous events, send one final answer with respond_sync(data.request_id, text, attachments), even if no action is needed. Optional text updates use action="progress".
 > Only when a newer synchronous request replaces an unfinished one, call respond_sync with action="cancel", the old request_id and the newer ID as superseded_by. Continue independent requests.
-> Normal completion, including a conclusion that no action is needed, requires a final reply. Always send a final answer for the latest active request. Follow my usual approval requirements for actions.
+> Follow my usual approval requirements for actions.
 > Confirm whether the subscription succeeded.
 
 Check the active subscription from the CLI. This command lists subscriptions; it does not create one.
@@ -646,14 +646,14 @@ See [Storage, delivery, and operations](docs/reference.md#storage-delivery-and-o
 
 ```sh
 python -m pip install -e '.[dev]'
-pytest
-ruff check .
-ruff format --check .
+python -B -m pytest -p no:cacheprovider
+ruff check --no-cache .
+ruff format --no-cache --check .
 python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.8.0-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.9.0-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.
