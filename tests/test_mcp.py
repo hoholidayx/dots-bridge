@@ -13,12 +13,14 @@ from pydantic import ValidationError
 from dots_bridge.errors import BridgeError
 from dots_bridge.mcp import PROTOCOL_VERSION, create_mcp
 from dots_bridge.models import SendInput
+from dots_bridge.trace import Trace
 
 
 class Backend:
     owner_user_id = "alice"
 
     def __init__(self):
+        self.trace = Trace()
         self.calls = []
         self.pushes = {}
 

@@ -414,17 +414,8 @@ class DotsBridge:
         started = time.monotonic()
         now = time.time()
         request_id, event_id = "req_" + uuid4().hex, "evt_" + uuid4().hex
-        metadata = message.metadata
-        if inbox:
-            metadata = {
-                **metadata,
-                "pi_dots/inbox": True,
-                "delivery": (
-                    "Use reply(text, attachments) for each message. No IDs or final reply needed. "
-                    "If reply is unavailable, use send_to_app(kind='push', text=...) "
-                    "once per message. Omit request_id and idempotency_key."
-                ),
-            }
+        # Event data is application content. Tool instructions belong to MCP discovery.
+        metadata = {**message.metadata, "pi_dots/inbox": True} if inbox else message.metadata
         event = {
             "eventId": event_id,
             "name": EVENT_NAME,

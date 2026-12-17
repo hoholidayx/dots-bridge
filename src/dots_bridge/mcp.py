@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .artifacts import MAX_ARTIFACT_BYTES, OBJECT_CONTENT_TYPE
 from .errors import BridgeError
 from .models import ArtifactId, ArtifactIds, SendKind
+from .trace import Trace
 
 PROTOCOL_VERSION = "2026-07-28"
 
@@ -31,6 +32,7 @@ class BridgeBackend(Protocol):
     """The bridge operations exposed to an authenticated dot."""
 
     owner_user_id: str
+    trace: Trace
 
     async def list_events(self) -> list[dict[str, Any]]: ...
 
@@ -274,7 +276,8 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
         No request, channel, completion flag or idempotency key is required.
         """
         try:
-            await bridge.reply(text, attachments, send_key=_send_key())
+            receipt = await bridge.reply(text, attachments, send_key=_send_key())
+            bridge.trace.emit("dot_reply", None, receipt=receipt["id"])
             return {"sent": True}
         except BridgeError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -289,7 +292,9 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     ) -> dict[str, Any]:
         """Read a bridge request by request_id, including its text and metadata."""
         try:
-            return await bridge.get_message(request_id)
+            message = await bridge.get_message(request_id)
+            bridge.trace.emit("dot_read", request_id)
+            return message
         except BridgeError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
 
@@ -398,7 +403,9 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
             if kind == "reply" and request_id:
                 target = await bridge.get_message(request_id)
                 if target.get("reply_status") == "not_requested":
-                    return await bridge.reply(text, artifact_ids, send_key=_send_key())
+                    receipt = await bridge.reply(text, artifact_ids, send_key=_send_key())
+                    bridge.trace.emit("dot_legacy_reply", request_id, receipt=receipt["id"])
+                    return receipt
             return await bridge.send_to_app(
                 text,
                 kind=kind,

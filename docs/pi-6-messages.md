@@ -16,7 +16,7 @@ reply(attachments=[第三张图片引用])
 
 ## 两个独立方向
 
-1. **Pi 发往 Dot。** 通过 `POST /api/messages` 传 `reply_mode: "inbox"`，使用对应频道的订阅。Bridge 保存原文及附件，在事件 metadata 标记 `pi_dots/inbox=true` 并说明发信方式。`request_id` 只用于跟踪入队、Webhook 投递和故障排查。入队返回 `reply_status: "not_requested"`、`reply: null`，读投递状态不消费收件。Pi 发送重试复用原幂等键。应用侧 metadata 中的 `pi_dots/inbox` 是此协议的保留字段。
+1. **Pi 发往 Dot。** 通过 `POST /api/messages` 传 `reply_mode: "inbox"`，使用对应频道的订阅。Bridge 保存原文及附件，在事件 metadata 只添加模式标记 `pi_dots/inbox=true`。发信方式由 MCP 工具说明提供。`request_id` 只用于跟踪入队、Webhook 投递和故障排查。入队返回 `reply_status: "not_requested"`、`reply: null`，读投递状态不消费收件。Pi 发送重试复用原幂等键。应用侧 metadata 中的 `pi_dots/inbox` 是此协议的保留字段。
 2. **Dot 发往 Pi。** [工具](../src/dots_bridge/mcp.py)调用 [Bridge](../src/dots_bridge/bridge.py) 现有独立推送写入路径。无论用户从哪个单聊发起，来信均为 `kind=push`、`request_id=null`。不查原文、不按最近请求推断、不等结单，也不受旧请求等待期限影响。每条消息在 `received_messages` 中有自己的 `id`、`sequence`、正文及附件。绑定、显示和读入后续模型历史由 pi-dots 负责。
 3. **恢复。** 复用频道收件箱 `GET /api/received` 和按消费者保存的 ACK。ACK 仅表示已在本机持久接收。重拉按回执 ID 核销，同文新消息独立保留。仍使用现有附件引用计数、清理记录与日志轮转。schema 7 无需迁移。
 

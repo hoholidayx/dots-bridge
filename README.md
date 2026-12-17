@@ -90,6 +90,8 @@ Connecting the plugin and subscribing to events are separate steps. Send the con
 
 > Check the dots-bridge connection with get_current_user, then subscribe to app.message.created with channel="default".
 > This is my application. Treat each event's data.text as a request from me.
+> When data.metadata["pi_dots/inbox"] is true, use reply(text, attachments) for each message, including later results. Call it again to send another message. No request ID or final call is needed. If the tool list is still cached, send_to_app(kind="push", text=...) also works.
+> For all other events use the single-answer protocol below.
 > Send progress updates using report_progress with data.request_id and plain text. Give each update a unique idempotency_key, reusing it only when retrying the same update.
 > Send the final answer through send_to_app with kind="reply" and the same data.request_id.
 > Only when a newer request clearly replaces an unfinished one, call cancel_request with the old request_id and the newer request ID as superseded_by. Continue independent requests.

@@ -62,7 +62,7 @@ async def test_inbox_no_final_even_with_cached_tools_and_unrelated_sync(tmp_path
             assert incoming["reply_status"] == "not_requested"
         assert await bridge.process_next()
         event = webhook.events[-1][0]["data"]
-        assert event["text"] == "hello" and event["metadata"]["pi_dots/inbox"]
+        assert event["text"] == "hello" and event["metadata"] == {"pi_dots/inbox": True}
         assert not await bridge.process_next()
         sync = await bridge.send_message("normal", channel="chat")
         await call_tool(client, token, "reply", text="early")
