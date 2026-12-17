@@ -24,29 +24,13 @@ class RemovableObjects(LocalObjects):
         self.objects.pop(artifact["object_key"], None)
 
 
-async def test_schema_six_upgrade_protects_existing_uploads_and_survives_restart(tmp_path):
+async def test_restart_preserves_upload_deadlines_receipts_and_cursor(tmp_path):
     async with running_app(tmp_path, artifact_storage=RemovableObjects()) as (_, _, bridge, _):
         push = await bridge.send_to_app("note", kind="push", idempotency_key="push")
         await bridge.acknowledge_received("reader", push["sequence"])
+        started = time.time()
         grant = await bridge.request_artifact_upload(upload_fields("existing", "a.txt", b"test"))
 
-        def emulate_six(db):
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("DROP INDEX artifacts_deleting")
-            for column in ("created_at", "upload_until", "deleting_by", "delete_attempts"):
-                db.execute(f"ALTER TABLE artifacts DROP COLUMN {column}")
-            db.execute("ALTER TABLE messages DROP COLUMN reply_fingerprint")
-            for table in (
-                "removed_requests",
-                "removed_receipts",
-                "removed_artifacts",
-                "maintenance_operations",
-            ):
-                db.execute(f"DROP TABLE {table}")
-            db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"6",))
-
-        await bridge.store.run(emulate_six)
-        started = time.time()
         deadlines = []
         for _ in range(2):
             store = Store(bridge.store.path, bridge.settings.storage_key)
@@ -59,7 +43,7 @@ async def test_schema_six_upgrade_protects_existing_uploads_and_survives_restart
                         "SELECT value FROM bridge_meta WHERE key='schema'"
                     ).fetchone()[0]
                 )
-                == b"7"
+                == b"8"
             )
             row = await store.run(
                 lambda db: db.execute(
@@ -72,11 +56,12 @@ async def test_schema_six_upgrade_protects_existing_uploads_and_survives_restart
         assert deadlines[0] == deadlines[1]
 
 
-async def test_unsupported_schema_version_is_rejected_without_rewriting_it(tmp_path):
+@pytest.mark.parametrize("old", [str(v).encode() for v in [1, 2, 3, 4, 5, 6, 7, 99]])
+async def test_unsupported_schema_version_is_rejected_without_rewriting_it(tmp_path, old):
     async with running_app(tmp_path) as (_, _, bridge, _):
         await bridge.initialize()
         await bridge.store.run(
-            lambda db: db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"99",))
+            lambda db: db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (old,))
         )
         store = Store(bridge.store.path, bridge.settings.storage_key)
         with pytest.raises(BridgeError) as exc:
@@ -88,7 +73,7 @@ async def test_unsupported_schema_version_is_rejected_without_rewriting_it(tmp_p
                     "SELECT value FROM bridge_meta WHERE key='schema'"
                 ).fetchone()[0]
             )
-            == b"99"
+            == old
         )
 
 
@@ -289,23 +274,6 @@ async def test_cutoff_preview_counts_push_backlog_without_touching_cursors(tmp_p
         assert result["receipts"] == 3
         assert await bridge.get_consumer_cursor("global") == other["sequence"]
         assert len(await bridge.list_received()) == 1
-
-
-async def test_legacy_cutoff_plan_keeps_unknown_push_counts_and_can_be_resumed(tmp_path):
-    async with running_app(tmp_path) as (_, _, bridge, _):
-        await bridge.send_to_app("notice", kind="push", idempotency_key="notice")
-        operation = uuid4()
-        selection = Selection(before=datetime.now(UTC))
-        await bridge.preview_management(operation, selection)
-        await bridge.store.run(
-            lambda db: db.execute(
-                "UPDATE maintenance_operations SET plan=json_remove(plan,'$.preview') WHERE id=?",
-                (str(operation),),
-            )
-        )
-        preview = await bridge.preview_management(operation, selection)
-        assert "unconfirmed_pushes" not in preview and preview["receipts"] == 1
-        assert (await bridge.apply_management(operation))["receipts"] == 1
 
 
 async def test_failed_objects_do_not_starve_later_batches_on_retry(tmp_path):

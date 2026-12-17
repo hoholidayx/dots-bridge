@@ -71,30 +71,6 @@ async def schema_version(store):
     )
 
 
-async def make_schema_three(store):
-    def downgrade(db):
-        db.execute("BEGIN IMMEDIATE")
-        sequence = db.execute(
-            "SELECT seq FROM sqlite_sequence WHERE name='received_messages'"
-        ).fetchone()
-        db.execute("ALTER TABLE received_messages RENAME TO received_messages_four")
-        db.execute(LEGACY_RECEIVED_SCHEMA)
-        db.execute(
-            "INSERT INTO received_messages SELECT sequence, id, kind, request_id, channel, "
-            "text, metadata, received_at, idempotency_key, fingerprint FROM received_messages_four"
-        )
-        db.execute("DROP TABLE received_messages_four")
-        db.execute("CREATE INDEX received_messages_channel ON received_messages(channel, sequence)")
-        if sequence:
-            db.execute(
-                "UPDATE sqlite_sequence SET seq=? WHERE name='received_messages'", (sequence[0],)
-            )
-        db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"3",))
-
-    await store.run(downgrade)
-    store._ready = False
-
-
 async def test_progress_preserves_context_and_leaves_final_reply_pending(store):
     await add_request(store, metadata={"avatar": "ミント"})
     progress = await store.save_progress("req_one", "調査中です", idempotency_key="step-1")
@@ -106,7 +82,7 @@ async def test_progress_preserves_context_and_leaves_final_reply_pending(store):
     assert (await store.message("req_one"))["reply"] is None
     assert await store.list_response_messages("req_one") == [progress]
     assert await store.list_received() == [progress]
-    assert await schema_version(store) == b"7"
+    assert await schema_version(store) == b"8"
 
 
 async def test_progress_and_final_replay_in_order_with_request_pagination(store):
@@ -239,122 +215,7 @@ async def test_final_and_progress_race_never_appends_progress_after_final(store)
     assert len([item for item in responses if item["kind"] == "reply"]) == 1
 
 
-async def test_schema_three_migration_preserves_receipts_cursors_and_sequence_highwater(store):
-    await add_request(store)
-    pushed = await add_push(store)
-    await store.save_reply("req_one", "old final")
-    before = await store.list_received()
-    await store.acknowledge_received("consumer", before[-1]["sequence"], channel="chat")
-    await store.run(
-        lambda db: db.execute("UPDATE sqlite_sequence SET seq=100 WHERE name='received_messages'")
-    )
-    await make_schema_three(store)
-    await store.initialize()
-    assert await schema_version(store) == b"7"
-    assert await store.list_received() == before
-    assert await store.get_consumer_cursor("consumer", channel="chat") == before[-1]["sequence"]
-    assert await add_push(store) == pushed
-    await add_request(store, "req_new")
-    progress = await store.save_progress("req_new", "migrated step", idempotency_key="key")
-    assert progress["sequence"] == 101
-    await store.save_reply("req_new", "new final")
-    assert [item["kind"] for item in await store.list_response_messages("req_new")] == [
-        "progress",
-        "reply",
-    ]
-
-
-async def test_schema_three_empty_stream_keeps_autoincrement_highwater(store):
-    await add_request(store)
-    pushed = await add_push(store)
-    await store.acknowledge_received("consumer", pushed["sequence"])
-    await store.run(lambda db: db.execute("DELETE FROM received_messages"))
-    await make_schema_three(store)
-    await store.initialize()
-    assert await store.list_received() == []
-    assert await store.get_consumer_cursor("consumer") == pushed["sequence"]
-    progress = await store.save_progress("req_one", "step", idempotency_key="one")
-    assert progress["sequence"] > pushed["sequence"]
-
-
-async def test_wrong_storage_key_does_not_migrate_legacy_receipts(store):
-    await add_request(store)
-    await store.save_reply("req_one", "old final")
-    before = await store.list_received()
-    await make_schema_three(store)
-    wrong_key = Store(store.path, Fernet.generate_key().decode())
-    with pytest.raises(BridgeError) as caught:
-        await wrong_key.initialize()
-    assert caught.value.code == "storage_key_mismatch"
-    assert await schema_version(store) == b"3"
-    assert await store.list_received() == before
-
-
-@pytest.mark.parametrize("version", [b"1", b"2"])
-async def test_pre_stream_migration_backfills_final_replies_into_current_schema(store, version):
-    await add_request(store)
-    await store.save_reply("req_one", "old final")
-
-    def downgrade(db):
-        db.execute("DROP TABLE received_messages")
-        db.execute("DROP TABLE received_consumers")
-        if version == b"1":
-            db.execute("ALTER TABLE messages DROP COLUMN reply_cancelled")
-        db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (version,))
-
-    await store.run(downgrade)
-    store._ready = False
-    await store.initialize()
-    assert await schema_version(store) == b"7"
-    responses = await store.list_response_messages("req_one")
-    assert len(responses) == 1
-    assert responses[0]["kind"] == "reply"
-    assert responses[0]["text"] == "old final"
-    await add_request(store, "req_new")
-    await store.save_progress("req_new", "step", idempotency_key="one")
-    await store.save_reply("req_new", "done")
-
-
-async def test_migration_failure_rolls_back_table_rebuild_and_schema_version(store, monkeypatch):
-    await add_request(store)
-    await store.save_reply("req_one", "old final")
-    await store.acknowledge_received("consumer", 1, channel="chat")
-    before = await store.list_received()
-    await make_schema_three(store)
-    migrate = store._migrate_received_messages
-
-    def fail_after_rebuild(db):
-        migrate(db)
-        raise RuntimeError("interrupted migration")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "_migrate_received_messages", fail_after_rebuild)
-        with pytest.raises(RuntimeError, match="interrupted migration"):
-            await store.initialize()
-    assert not store._ready
-    assert await schema_version(store) == b"3"
-    assert await store.list_received() == before
-    assert await store.get_consumer_cursor("consumer", channel="chat") == 1
-    old_sql = await store.run(
-        lambda db: db.execute(
-            "SELECT sql FROM sqlite_master WHERE name='received_messages'"
-        ).fetchone()[0]
-    )
-    assert "request_id TEXT UNIQUE" in old_sql
-    assert (
-        await store.run(
-            lambda db: db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='received_messages_legacy'"
-            ).fetchone()
-        )
-        is None
-    )
-    await store.initialize()
-    assert await schema_version(store) == b"7"
-    assert await store.list_received() == before
-
-
-async def test_restart_backfills_missing_final_even_if_progress_already_exists(store):
+async def test_restart_does_not_synthesize_missing_receipts_from_request_history(store):
     await add_request(store)
     progress = await store.save_progress("req_one", "step", idempotency_key="one")
     await store.run(
@@ -366,8 +227,7 @@ async def test_restart_backfills_missing_final_even_if_progress_already_exists(s
     store._ready = False
     await store.initialize()
     expected = await store.list_response_messages("req_one")
-    assert expected[0] == progress
-    assert expected[1]["kind"] == "reply"
+    assert expected == [progress]
     store._ready = False
     await store.initialize()
     assert await store.list_response_messages("req_one") == expected

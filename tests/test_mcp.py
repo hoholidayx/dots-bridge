@@ -8,11 +8,9 @@ from typing import Any
 import httpx
 import pytest
 from fastmcp.server.auth import StaticTokenVerifier
-from pydantic import ValidationError
 
 from dots_bridge.errors import BridgeError
 from dots_bridge.mcp import PROTOCOL_VERSION, create_mcp
-from dots_bridge.models import SendInput
 from dots_bridge.trace import Trace
 
 
@@ -22,7 +20,6 @@ class Backend:
     def __init__(self):
         self.trace = Trace()
         self.calls = []
-        self.pushes = {}
 
     async def list_events(self):
         return [{"name": "app.message.created", "delivery": ["webhook"]}]
@@ -40,37 +37,15 @@ class Backend:
     async def get_message(self, request_id):
         return {"request_id": request_id, "text": "Hello", "metadata": {"source": "test"}}
 
-    async def send_to_app(
-        self, text, *, kind, request_id, channel, metadata, idempotency_key, artifact_ids
-    ):
-        try:
-            SendInput(
-                text=text,
-                kind=kind,
-                request_id=request_id,
-                channel=channel,
-                metadata=metadata,
-                idempotency_key=idempotency_key,
-                artifact_ids=artifact_ids or [],
-            )
-        except ValidationError:
-            raise BridgeError("invalid_send", "Invalid send arguments.") from None
-        if kind == "reply":
-            self.calls.append(("reply", request_id, text))
-            if request_id == "missing":
-                raise BridgeError("message_not_found", "Unknown request.", 404)
-            return {"request_id": request_id, "text": text}
-        channel = channel or "default"
-        self.calls.append(("send", text, channel, metadata, idempotency_key))
-        payload = {"text": text, "channel": channel, "metadata": metadata or {}}
-        if idempotency_key in self.pushes:
-            if self.pushes[idempotency_key] != payload:
-                raise BridgeError(
-                    "idempotency_conflict", "This key was used with different content.", 409
-                )
-        else:
-            self.pushes[idempotency_key] = payload
-        return {"id": idempotency_key, **payload}
+    async def send_to_app(self, text, *, kind, request_id, artifact_ids):
+        self.calls.append((kind, request_id, text))
+        if request_id == "missing":
+            raise BridgeError("message_not_found", "Unknown request.", 404)
+        return {"request_id": request_id, "text": text}
+
+    async def reply(self, text, attachments, *, send_key):
+        self.calls.append(("inbox", text, attachments))
+        return {"id": send_key}
 
     async def request_artifact_upload(self, payload):
         self.calls.append(("upload", payload))
@@ -137,18 +112,16 @@ async def test_modern_discovery_and_tools_survive_sdk_wire_validation():
             "reply",
             "get_current_user",
             "get_message",
-            "report_progress",
-            "cancel_request",
-            "send_to_app",
+            "respond_sync",
             "request_artifact_upload",
             "get_artifact_download",
         }
-        push = next(tool for tool in tools if tool["name"] == "send_to_app")
-        assert push["annotations"]["idempotentHint"] is True
+        push = next(tool for tool in tools if tool["name"] == "reply")
+        assert push["annotations"]["idempotentHint"] is False
         assert push["annotations"]["readOnlyHint"] is False
         assert push["_meta"]["securitySchemes"][0]["scopes"] == ["messages:reply"]
         assert push["securitySchemes"] == push["_meta"]["securitySchemes"]
-        assert set(push["inputSchema"]["required"]) == {"kind"}
+        assert set(push["inputSchema"]["properties"]) == {"text", "attachments"}
         result = (await call("tools/call", {"name": "get_current_user", "arguments": {}})).json()[
             "result"
         ]
@@ -199,8 +172,8 @@ async def test_reply_tools_call_backend_and_return_safe_errors():
             await call(
                 "tools/call",
                 {
-                    "name": "send_to_app",
-                    "arguments": {"kind": "reply", "request_id": "req_1", "text": "Done"},
+                    "name": "respond_sync",
+                    "arguments": {"request_id": "req_1", "text": "Done"},
                 },
             )
         ).json()["result"]
@@ -210,8 +183,8 @@ async def test_reply_tools_call_backend_and_return_safe_errors():
             await call(
                 "tools/call",
                 {
-                    "name": "send_to_app",
-                    "arguments": {"kind": "reply", "request_id": "missing", "text": "Done"},
+                    "name": "respond_sync",
+                    "arguments": {"request_id": "missing", "text": "Done"},
                 },
             )
         ).json()["result"]
@@ -220,88 +193,44 @@ async def test_reply_tools_call_backend_and_return_safe_errors():
 
 
 @pytest.mark.asyncio
-async def test_push_tool_needs_no_request_or_subscription_and_preserves_metadata():
+@pytest.mark.parametrize("name", ["send_to_app", "report_progress", "cancel_request"])
+async def test_retired_tools_have_no_aliases(name):
     backend = Backend()
     async with rpc_client(backend) as call:
-        result = (
-            await call(
-                "tools/call",
-                {
-                    "name": "send_to_app",
-                    "arguments": {
-                        "kind": "push",
-                        "text": "A reminder",
-                        "idempotency_key": "reminder_1",
-                    },
-                },
-            )
-        ).json()["result"]
-        assert result["structuredContent"]["text"] == "A reminder"
-        assert backend.calls == [("send", "A reminder", "default", None, "reminder_1")]
-
-        arguments = {
-            "kind": "push",
-            "text": "Job finished",
-            "channel": "jobs.1",
-            "metadata": {"job_id": 42, "results": ["ok", None]},
-            "idempotency_key": "job_42",
-        }
-        first = (await call("tools/call", {"name": "send_to_app", "arguments": arguments})).json()[
-            "result"
-        ]
-        repeated = (
-            await call("tools/call", {"name": "send_to_app", "arguments": arguments})
-        ).json()["result"]
-        assert repeated == first
-        assert len(backend.pushes) == 2
-        assert first["structuredContent"]["metadata"] == arguments["metadata"]
-        assert backend.calls[-1] == (
-            "send",
-            "Job finished",
-            "jobs.1",
-            arguments["metadata"],
-            "job_42",
-        )
-
-        conflict = (
-            await call(
-                "tools/call",
-                {"name": "send_to_app", "arguments": {**arguments, "text": "Changed"}},
-            )
-        ).json()["result"]
-        assert conflict["isError"] is True
-        assert "idempotency_conflict" in conflict["content"][0]["text"]
+        for args in (
+            {"kind": "push", "text": "old"},
+            {"kind": "reply", "text": "old", "request_id": "req_1"},
+        ):
+            result = (await call("tools/call", {"name": name, "arguments": args})).json()
+            assert "error" in result or result["result"]["isError"]
+        assert not backend.calls
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "arguments",
+    "args",
     [
-        {"text": "Hello", "channel": "explicit"},
-        {"text": "", "idempotency_key": "key"},
-        {"text": "x" * 64001, "idempotency_key": "key"},
-        {"text": "Hello", "idempotency_key": ""},
-        {"text": "Hello", "idempotency_key": "x" * 129},
-        {"text": "Hello", "idempotency_key": "key", "channel": ""},
-        {"text": "Hello", "idempotency_key": "key", "channel": "x" * 129},
-        {"text": "Hello", "idempotency_key": "key", "channel": "bad/channel"},
-        {"text": "Hello", "idempotency_key": "key", "metadata": ["not an object"]},
-        {"kind": "reply", "text": "Hello"},
-        {"kind": "reply", "text": "Hello", "request_id": "req_1", "channel": "default"},
-        {"kind": "reply", "text": "Hello", "request_id": "req_1", "idempotency_key": "key"},
-        {"kind": "push", "text": "Hello", "request_id": "req_1", "idempotency_key": "key"},
+        {"text": "hello"},
+        {"request_id": "r", "action": "push", "text": "hello"},
+        {"request_id": "r", "action": "final", "superseded_by": "r2", "text": "hello"},
+        {
+            "request_id": "r",
+            "action": "progress",
+            "attachments": ["art_" + "a" * 32],
+            "text": "hello",
+        },
+        {"request_id": "r", "action": "cancel", "text": "hello", "superseded_by": "r2"},
+        {"request_id": "r", "text": "x" * 64001},
+        {"request_id": "r"},
+        {"request_id": "r", "attachments": []},
     ],
 )
-async def test_push_tool_validates_arguments_before_backend_calls(arguments):
+async def test_sync_response_rejects_invalid_action_before_backend_calls(args):
     backend = Backend()
     async with rpc_client(backend) as call:
-        result = (
-            await call(
-                "tools/call", {"name": "send_to_app", "arguments": {"kind": "push", **arguments}}
-            )
-        ).json()
-        assert "error" in result or result.get("result", {}).get("isError") is True
-        assert backend.calls == []
+        result = (await call("tools/call", {"name": "respond_sync", "arguments": args})).json()
+        assert "error" in result or result["result"]["isError"]
+        assert not backend.calls
 
 
 @pytest.mark.asyncio
@@ -330,10 +259,10 @@ async def test_authenticated_http_enforces_event_and_reply_scopes():
             "idempotency_key": "test",
         }
         for name, arguments in (
-            ("send_to_app", {"kind": "reply", "request_id": "req_1", "text": "Done"}),
+            ("respond_sync", {"request_id": "req_1", "text": "Done"}),
             (
-                "send_to_app",
-                {"kind": "push", "text": "A reminder", "idempotency_key": "reminder_1"},
+                "reply",
+                {"text": "A reminder"},
             ),
             ("request_artifact_upload", upload),
         ):
@@ -353,25 +282,19 @@ async def test_authenticated_http_enforces_event_and_reply_scopes():
         tools = (await call("tools/list")).json()["result"]["tools"]
         assert {tool["name"] for tool in tools} == {
             "reply",
-            "send_to_app",
+            "respond_sync",
             "request_artifact_upload",
-            "report_progress",
-            "cancel_request",
         }
         result = (
             await call(
                 "tools/call",
                 {
-                    "name": "send_to_app",
-                    "arguments": {
-                        "kind": "push",
-                        "text": "A reminder",
-                        "idempotency_key": "reminder_1",
-                    },
+                    "name": "reply",
+                    "arguments": {"text": "A reminder"},
                 },
             )
         ).json()["result"]
-        assert result["structuredContent"]["text"] == "A reminder"
-        assert backend.calls == [("send", "A reminder", "default", None, "reminder_1")]
+        assert result["structuredContent"] == {"sent": True}
+        assert backend.calls == [("inbox", "A reminder", None)]
         grant = await call("tools/call", {"name": "request_artifact_upload", "arguments": upload})
         assert grant.json()["result"]["structuredContent"]["artifact_id"] == artifact_id

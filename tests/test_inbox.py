@@ -22,10 +22,9 @@ async def test_reply_without_request_preserves_order_and_repeated_text(tmp_path)
             assert await call_tool(client, token, "reply", text="same") == {"sent": True}
         await call_tool(client, token, "reply", text="both", attachments=ids[::-1])
         await call_tool(client, token, "reply", attachments=ids[:1])
-        await call_tool(client, token, "send_to_app", kind="push", text="old tool")
         rows = await bridge.list_received(channel="default")
-        assert [r["text"] for r in rows] == ["same", "same", "both", "", "old tool"]
-        assert len({r["id"] for r in rows}) == 5
+        assert [r["text"] for r in rows] == ["same", "same", "both", ""]
+        assert len({r["id"] for r in rows}) == 4
         assert rows[2]["artifact_ids"] == ids[::-1]
         assert rows[3]["artifact_ids"] == ids[:1]
         assert all(r["request_id"] is None and r["kind"] == "push" for r in rows)
@@ -44,7 +43,7 @@ async def test_inbox_transport_retry_and_conflict(tmp_path):
         assert len(await bridge.list_received()) == 1
 
 
-async def test_inbox_no_final_even_with_cached_tools_and_unrelated_sync(tmp_path):
+async def test_inbox_and_sync_have_separate_tools_and_no_fallback(tmp_path):
     async with running_app(tmp_path) as (client, _, bridge, webhook):
         token = (await login(client))["access_token"]
         await subscribe(client, token)
@@ -62,26 +61,37 @@ async def test_inbox_no_final_even_with_cached_tools_and_unrelated_sync(tmp_path
             assert incoming["reply_status"] == "not_requested"
         assert await bridge.process_next()
         event = webhook.events[-1][0]["data"]
-        assert event["text"] == "hello" and event["metadata"] == {"pi_dots/inbox": True}
+        assert event == {"text": "hello", "channel": "chat", "metadata": {}, "reply_mode": "inbox"}
         assert not await bridge.process_next()
-        sync = await bridge.send_message("normal", channel="chat")
+        sync = await bridge.send_message("normal", channel="chat", metadata={"pi_dots/inbox": True})
         event_read = await call_tool(
             client, token, "get_message", request_id=incoming["request_id"]
         )
-        assert event_read["reply_mode"] == "inbox" and event_read["reply_status"] == "pending"
+        assert event_read == {
+            "reply_mode": "inbox",
+            "text": "hello",
+            "channel": "chat",
+            "metadata": {},
+        }
         await call_tool(client, token, "reply", text="early")
-        await call_tool(
-            client, token, "send_to_app", kind="reply", request_id=sync["request_id"], text="final"
-        )
-        for text in ("late", "later"):
-            await call_tool(
+        await call_tool(client, token, "respond_sync", request_id=sync["request_id"], text="final")
+        for action in ("final", "progress"):
+            result = await rpc(
                 client,
                 token,
-                "send_to_app",
-                kind="reply",
-                request_id=incoming["request_id"],
-                text=text,
+                "tools/call",
+                {
+                    "name": "respond_sync",
+                    "arguments": {
+                        "action": action,
+                        "request_id": incoming["request_id"],
+                        "text": "wrong route",
+                    },
+                },
             )
+            assert result.json()["result"]["isError"]
+        for text in ("late", "later"):
+            await call_tool(client, token, "reply", text=text)
         rows = await bridge.list_received(channel="chat")
         assert [r["kind"] for r in rows] == ["push", "reply", "push", "push"]
         assert [r["text"] for r in rows] == ["early", "final", "late", "later"]

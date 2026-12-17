@@ -415,17 +415,16 @@ class DotsBridge:
         now = time.time()
         request_id, event_id = "req_" + uuid4().hex, "evt_" + uuid4().hex
         # Event data is application content. Tool instructions belong to MCP discovery.
-        metadata = {**message.metadata, "pi_dots/inbox": True} if inbox else message.metadata
         event = {
             "eventId": event_id,
             "name": EVENT_NAME,
             "timestamp": iso8601(now),
             "cursor": None,
             "data": {
-                "request_id": request_id,
+                **({"reply_mode": "inbox"} if inbox else {"request_id": request_id}),
                 "text": message.text,
                 "channel": message.channel,
-                "metadata": metadata,
+                "metadata": message.metadata,
             },
         }
         if message.artifact_ids:
@@ -445,7 +444,8 @@ class DotsBridge:
                 "subscription_id": matches[0]["id"],
                 "channel": message.channel,
                 "text": message.text,
-                "metadata": json.dumps(metadata, ensure_ascii=False, allow_nan=False),
+                "metadata": json.dumps(message.metadata, ensure_ascii=False, allow_nan=False),
+                "reply_mode": message.reply_mode,
                 "created_at": now,
                 "expires_at": now + self.settings.reply_timeout_seconds,
                 "next_attempt_at": now,
@@ -484,7 +484,6 @@ class DotsBridge:
             kind="push",
             channel=self.settings.inbox_channel,
             idempotency_key=send_key,
-            metadata={"pi_dots/inbox": True},
             artifact_ids=attachments,
         )
 

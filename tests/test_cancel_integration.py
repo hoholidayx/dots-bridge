@@ -111,26 +111,31 @@ async def test_mcp_supersession_closes_old_openai_waiter_and_completes_successor
                             old_id = await bridge.submitted.get()
                             assert not (
                                 await tool(
-                                    "report_progress",
+                                    "respond_sync",
+                                    action="progress",
                                     request_id=old_id,
                                     text="調査中",
-                                    idempotency_key="step-1",
                                 )
                             ).get("isError")
                             tasks.append(asyncio.create_task(ask("代わりに新しい調査")))
                             new_id = await bridge.submitted.get()
                             cancelled = await tool(
-                                "cancel_request", request_id=old_id, superseded_by=new_id
+                                "respond_sync",
+                                action="cancel",
+                                request_id=old_id,
+                                superseded_by=new_id,
                             )
                             assert not cancelled.get("isError"), cancelled
                             assert cancelled["structuredContent"]["kind"] == "cancel"
                             assert cancelled == await tool(
-                                "cancel_request", request_id=old_id, superseded_by=new_id
+                                "respond_sync",
+                                action="cancel",
+                                request_id=old_id,
+                                superseded_by=new_id,
                             )
                             assert not (
                                 await tool(
-                                    "send_to_app",
-                                    kind="reply",
+                                    "respond_sync",
                                     request_id=new_id,
                                     text="新しい要求の最終回答",
                                 )
@@ -165,9 +170,7 @@ async def test_mcp_supersession_closes_old_openai_waiter_and_completes_successor
                             state = await client.get_message(old_id)
                             assert state["reply_status"] == "cancelled"
                             assert state["superseded_by"] == new_id
-                            late = await tool(
-                                "send_to_app", kind="reply", request_id=old_id, text="遅れた回答"
-                            )
+                            late = await tool("respond_sync", request_id=old_id, text="遅れた回答")
                             assert late.get("isError") is True
                             assert "message_inactive" in late["content"][0]["text"]
                     finally:

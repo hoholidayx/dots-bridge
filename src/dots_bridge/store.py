@@ -46,7 +46,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS received_messages_progress_key
 """
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS bridge_meta (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS subscriptions (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, channel TEXT NOT NULL,
     destination BLOB NOT NULL, expires_at REAL NOT NULL, verified_at REAL NOT NULL
@@ -60,7 +59,8 @@ CREATE TABLE IF NOT EXISTS messages (
     reply TEXT, replied_at REAL, reply_cancelled INTEGER NOT NULL DEFAULT 0,
     idempotency_key TEXT UNIQUE, fingerprint TEXT NOT NULL,
     event TEXT NOT NULL, superseded_by TEXT, cancelled_at REAL,
-    artifact_ids TEXT NOT NULL DEFAULT '[]', reply_artifact_ids TEXT NOT NULL DEFAULT '[]'
+    artifact_ids TEXT NOT NULL DEFAULT '[]', reply_artifact_ids TEXT NOT NULL DEFAULT '[]',
+    reply_fingerprint TEXT, reply_mode TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_pending ON messages(delivery_status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS messages_time ON messages(created_at, request_id);
@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, object_key TEXT NOT NULL UNIQUE,
     filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,
     content_md5 TEXT NOT NULL, idempotency_key TEXT NOT NULL, etag TEXT,
-    UNIQUE(owner, idempotency_key)
+    created_at REAL NOT NULL, upload_until REAL NOT NULL DEFAULT 0, deleting_by TEXT,
+    delete_attempts INTEGER NOT NULL DEFAULT 0, UNIQUE(owner, idempotency_key)
 );
 CREATE TABLE IF NOT EXISTS received_consumers (
     consumer_id TEXT PRIMARY KEY, channel TEXT, cursor INTEGER NOT NULL DEFAULT 0
@@ -121,36 +122,6 @@ class Store:
                 if time.monotonic() >= deadline:
                     raise
 
-    @staticmethod
-    def _migrate_received_messages(db: sqlite3.Connection) -> None:
-        # Rebuild older CHECK constraints and uniqueness rules while preserving
-        # all public receipt identities and the AUTOINCREMENT high-water mark.
-        sequence = db.execute(
-            "SELECT seq FROM sqlite_sequence WHERE name='received_messages'"
-        ).fetchone()
-        columns = {row[1] for row in db.execute("PRAGMA table_info(received_messages)")}
-        db.execute("ALTER TABLE received_messages RENAME TO received_messages_legacy")
-        db.execute(RECEIVED_TABLE_SCHEMA)
-        replacement = "superseded_by" if "superseded_by" in columns else "NULL"
-        db.execute(
-            "INSERT INTO received_messages "
-            "(sequence, id, kind, request_id, channel, text, metadata, received_at, "
-            "idempotency_key, fingerprint, superseded_by) "
-            "SELECT sequence, id, kind, request_id, channel, text, metadata, received_at, "
-            f"idempotency_key, fingerprint, {replacement} FROM received_messages_legacy"
-        )
-        db.execute("DROP TABLE received_messages_legacy")
-        if sequence:
-            updated = db.execute(
-                "UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name='received_messages'",
-                (sequence[0],),
-            )
-            if not updated.rowcount:
-                db.execute(
-                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('received_messages', ?)",
-                    (sequence[0],),
-                )
-
     async def initialize(self):
         async with self._lock:
             if self._ready:
@@ -159,36 +130,20 @@ class Store:
             def setup(db):
                 self._enable_wal(db)
                 db.execute("BEGIN IMMEDIATE")
-                had_received = db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='received_messages'"
-                ).fetchone()
-                # executescript commits an existing transaction, so execute the
-                # static schema statements individually to keep migrations atomic.
-                for statement in (SCHEMA + MAINTENANCE_SCHEMA).split(";"):
-                    if statement.strip():
-                        db.execute(statement)
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS bridge_meta "
+                    "(key TEXT PRIMARY KEY, value BLOB NOT NULL)"
+                )
                 version = db.execute("SELECT value FROM bridge_meta WHERE key='schema'").fetchone()
-                if version and version[0] not in (b"1", b"2", b"3", b"4", b"5", b"6", b"7"):
+                if version and version[0] != b"8":
                     raise BridgeError(
                         "storage_version", "Unsupported database schema version.", 500
                     )
-                if version and version[0] == b"1":
-                    columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
-                    if "reply_cancelled" not in columns:
-                        db.execute(
-                            "ALTER TABLE messages ADD COLUMN "
-                            "reply_cancelled INTEGER NOT NULL DEFAULT 0"
-                        )
-                columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
-                for name, column_type in (
-                    ("superseded_by", "TEXT"),
-                    ("cancelled_at", "REAL"),
-                    ("artifact_ids", "TEXT NOT NULL DEFAULT '[]'"),
-                    ("reply_artifact_ids", "TEXT NOT NULL DEFAULT '[]'"),
-                    ("reply_fingerprint", "TEXT"),
-                ):
-                    if name not in columns:
-                        db.execute(f"ALTER TABLE messages ADD COLUMN {name} {column_type}")
+                # Keep schema creation and metadata together in this transaction.
+                schema = SCHEMA + RECEIVED_TABLE_SCHEMA + RECEIVED_INDEX_SCHEMA + MAINTENANCE_SCHEMA
+                for statement in schema.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
                 check = db.execute("SELECT value FROM bridge_meta WHERE key='key_check'").fetchone()
                 if check:
                     try:
@@ -205,60 +160,11 @@ class Store:
                         "INSERT INTO bridge_meta VALUES ('key_check', ?)",
                         (self.cipher.encrypt(b"dots-bridge"),),
                     )
-                if had_received and (not version or version[0] not in (b"5", b"6", b"7")):
-                    self._migrate_received_messages(db)
-                else:
-                    db.execute(RECEIVED_TABLE_SCHEMA)
-                    received_columns = {
-                        row[1] for row in db.execute("PRAGMA table_info(received_messages)")
-                    }
-                    if "artifact_ids" not in received_columns:
-                        db.execute(
-                            "ALTER TABLE received_messages "
-                            "ADD COLUMN artifact_ids TEXT NOT NULL DEFAULT '[]'"
-                        )
-                for statement in RECEIVED_INDEX_SCHEMA.split(";"):
-                    if statement.strip():
-                        db.execute(statement)
-                artifact_columns = {row[1] for row in db.execute("PRAGMA table_info(artifacts)")}
-                if "upload_until" not in artifact_columns:
-                    db.execute(
-                        "ALTER TABLE artifacts ADD COLUMN created_at REAL NOT NULL DEFAULT 0"
-                    )
-                    db.execute(
-                        "ALTER TABLE artifacts ADD COLUMN upload_until REAL NOT NULL DEFAULT 0"
-                    )
-                    db.execute("ALTER TABLE artifacts ADD COLUMN deleting_by TEXT")
-                    now = time.time()
-                    db.execute(
-                        "UPDATE artifacts SET created_at=?, upload_until=?",
-                        (now, now + ARTIFACT_TTL_SECONDS),
-                    )
-                if "delete_attempts" not in artifact_columns:
-                    db.execute(
-                        "ALTER TABLE artifacts ADD COLUMN "
-                        "delete_attempts INTEGER NOT NULL DEFAULT 0"
-                    )
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS artifacts_deleting ON artifacts(deleting_by)"
                 )
-                # A final reply is backfilled even when progress for the same
-                # request already exists. The partial unique index prevents repeats.
-                replies = db.execute(
-                    "SELECT * FROM messages WHERE reply IS NOT NULL AND request_id NOT IN "
-                    "(SELECT request_id FROM received_messages "
-                    "WHERE kind='reply' AND request_id IS NOT NULL) "
-                    "AND NOT EXISTS (SELECT 1 FROM removed_receipts r "
-                    "WHERE r.request_id=messages.request_id AND r.kind='reply') "
-                    "ORDER BY COALESCE(replied_at, created_at), request_id"
-                ).fetchall()
-                for reply in replies:
-                    self._append_reply(db, reply)
-                db.execute(
-                    "INSERT INTO bridge_meta VALUES ('schema', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (b"7",),
-                )
+                if not version:
+                    db.execute("INSERT INTO bridge_meta VALUES ('schema', ?)", (b"8",))
 
             await self.run(setup)
             self._ready = True
@@ -564,6 +470,8 @@ class Store:
 
     @staticmethod
     def _require_active_request(db: sqlite3.Connection, row: sqlite3.Row) -> None:
+        if row["reply_mode"] == "inbox":
+            raise BridgeError("inbox_message", "Use reply for inbox messages.", 409)
         if row["superseded_by"] is not None:
             raise BridgeError(
                 "message_inactive", "This request was replaced by a newer request.", 409
@@ -682,7 +590,8 @@ class Store:
                     "replacement_not_found", "The replacement request does not exist.", 404
                 )
             if (
-                replacement["channel"] != request["channel"]
+                replacement["reply_mode"] == "inbox"
+                or replacement["channel"] != request["channel"]
                 or replacement["subscription_id"] != request["subscription_id"]
                 or (replacement["created_at"], replacement["creation_order"])
                 <= (request["created_at"], request["creation_order"])
@@ -1102,7 +1011,7 @@ def public_message(row: dict) -> dict[str, Any]:
         result["cancelled_at"] = (
             iso8601(row["cancelled_at"]) if row["cancelled_at"] is not None else None
         )
-    if result["metadata"].get("pi_dots/inbox") is True:
+    if row["reply_mode"] == "inbox":
         result["reply_status"] = "not_requested"
     for field in ("artifact_ids", "reply_artifact_ids"):
         ids = json.loads(row[field])

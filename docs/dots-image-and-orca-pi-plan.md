@@ -163,7 +163,7 @@ with OpenAI(
 2. 每张图按消息键和槽位派生稳定上传键。固定 basename、MIME、字节数和原始 MD5 摘要的 Base64，调用 `POST /api/artifacts/uploads`。文件名采用图片 SHA-256 和类型后缀，不使用客户端路径。相同图片在不同位置仍有独立槽位。
 3. 对 `pending` 携全部 `required_headers` 向签名地址 PUT 原始字节，不转发 Bearer、不跟随重定向。授权过期用原参数和原键重取。`ready` 复用原 ID。丢失 PUT 应答后重试得到 412，保留原 ID 交由 Bridge 在提交时核验。
 4. 所有图片就绪后只提交一次逻辑消息。将精确正文、按槽位排序的 `artifact_ids`、固定目的地、metadata 和消息键交给 `send_message`。重试保持相同载荷。已知 `request_id` 后只读原请求。遇到冲突不得换键重投。
-5. Dot 依次申请附件下载授权并查看图片，缺失或无法读取时明确报告。回复沿用 `report_progress` 和 `send_to_app(kind="reply")`。联调时检查 Dot 侧操作指引，确保纯图也能触发处理。
+5. Dot 依次申请附件下载授权并查看图片，缺失或无法读取时明确报告。异步消息使用 `reply`，同步进度与终答使用 `respond_sync`。联调时检查 Dot 侧操作指引，确保纯图也能触发处理。
 
 | 情况 | 预期处理 |
 | --- | --- |

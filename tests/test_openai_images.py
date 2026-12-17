@@ -191,7 +191,7 @@ async def test_sdk_chat_sends_only_ordered_latest_images_and_text(
             assert objects.get(grant) == expected
         rid = data["request_id"]
         await bridge.report_progress(rid, "busy", idempotency_key="p")
-        await call_tool(http, token, "send_to_app", kind="reply", request_id=rid, text="final")
+        await call_tool(http, token, "respond_sync", request_id=rid, text="final")
         result = await request
         if stream:
             chunks = [c async for c in result]
@@ -243,11 +243,10 @@ async def test_sdk_images_filter_text_and_return_only_final_png(tmp_path, count)
         await call_tool(
             http,
             token,
-            "send_to_app",
-            kind="reply",
+            "respond_sync",
             request_id=rid,
             text="private commentary",
-            artifact_ids=[grant["artifact_id"]],
+            attachments=[grant["artifact_id"]],
         )
         response = await task
         assert response.headers["x-dots-request-id"] == rid

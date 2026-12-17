@@ -172,12 +172,10 @@ async def test_two_way_attachments_over_private_http_and_mcp(tmp_path):
         push = await call_tool(
             http,
             token,
-            "send_to_app",
-            kind="push",
-            idempotency_key="push-file",
-            artifact_ids=[dot_grant["artifact_id"]],
+            "reply",
+            attachments=[dot_grant["artifact_id"]],
         )
-        assert (push["kind"], push["request_id"], push["text"]) == ("push", None, "")
+        assert push == {"sent": True}
         assert await bridge.list_subscriptions() == []
 
         denied = await http.get(f"/api/artifacts/{dot_grant['artifact_id']}/download")
@@ -214,10 +212,9 @@ async def test_two_way_attachments_over_private_http_and_mcp(tmp_path):
             reply = await call_tool(
                 http,
                 token,
-                "send_to_app",
-                kind="reply",
+                "respond_sync",
                 request_id=request["request_id"],
-                artifact_ids=[dot_grant["artifact_id"]],
+                attachments=[dot_grant["artifact_id"]],
             )
             assert reply["channel"] == "chat"
             assert reply["metadata"] == {"source": "Aion"}
@@ -350,38 +347,3 @@ def test_sync_client_passes_only_attachment_references_to_bridge():
             == "req_1"
         )
         assert client.get_artifact_download(artifact_id)["artifact_id"] == artifact_id
-
-
-async def test_schema_five_upgrade_preserves_text_retries_and_cursor(tmp_path):
-    async with running_app(tmp_path) as (http, _, bridge, _):
-        token = (await login(http))["access_token"]
-        await subscribe(http, token)
-        sent = await bridge.send_message("original", channel="chat", idempotency_key="request")
-        reply = await bridge.send_to_app("final", kind="reply", request_id=sent["request_id"])
-        push = await bridge.send_to_app("note", kind="push", idempotency_key="push")
-        await bridge.acknowledge_received("consumer", push["sequence"])
-
-        def emulate_schema_five(db):
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("ALTER TABLE messages DROP COLUMN artifact_ids")
-            db.execute("ALTER TABLE messages DROP COLUMN reply_artifact_ids")
-            db.execute("ALTER TABLE received_messages DROP COLUMN artifact_ids")
-            db.execute("DROP TABLE artifacts")
-            db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"5",))
-
-        await bridge.store.run(emulate_schema_five)
-        migrated = DotsBridge(bridge.settings)
-        await migrated.initialize()
-        assert await migrated.list_received() == [reply, push]
-        assert await migrated.get_consumer_cursor("consumer") == push["sequence"]
-        repeated_request = await migrated.send_message(
-            "original", channel="chat", idempotency_key="request"
-        )
-        assert repeated_request["request_id"] == sent["request_id"]
-        assert (
-            await migrated.send_to_app("final", kind="reply", request_id=sent["request_id"])
-            == reply
-        )
-        assert await migrated.send_to_app("note", kind="push", idempotency_key="push") == push
-        fresh = await migrated.send_to_app("new", kind="push", idempotency_key="new")
-        assert fresh["sequence"] == push["sequence"] + 1

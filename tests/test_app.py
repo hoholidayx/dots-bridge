@@ -347,9 +347,8 @@ async def test_oauth_events_delivery_and_mcp_reply_through_real_http_app(tmp_pat
             token,
             "tools/call",
             {
-                "name": "send_to_app",
+                "name": "respond_sync",
                 "arguments": {
-                    "kind": "reply",
                     "request_id": message["request_id"],
                     "text": "dotsからの応答です。",
                 },
@@ -498,9 +497,8 @@ async def test_callback_receiver_handles_reply_and_unsolicited_push_over_http(tm
                 token,
                 "tools/call",
                 {
-                    "name": "send_to_app",
+                    "name": "respond_sync",
                     "arguments": {
-                        "kind": "reply",
                         "request_id": request["request_id"],
                         "text": "返信です",
                     },
@@ -509,20 +507,16 @@ async def test_callback_receiver_handles_reply_and_unsolicited_push_over_http(tm
             assert not result.json()["result"].get("isError")
             # Unsolicited messages work even with no active application subscription.
             await bridge.revoke_subscriptions()
-            arguments = {
-                "kind": "push",
-                "text": "dotsからのお知らせ",
-                "channel": "chat",
-                "idempotency_key": "notification-1",
-                "metadata": {"topic": "news"},
-            }
+            bridge.settings.inbox_channel = "chat"
+            http.headers["Idempotency-Key"] = "notification-1"
+            arguments = {"text": "dotsからのお知らせ"}
             for _ in range(2):
                 result = await rpc(
                     http,
                     token,
                     "tools/call",
                     {
-                        "name": "send_to_app",
+                        "name": "reply",
                         "arguments": arguments,
                     },
                 )
@@ -534,7 +528,7 @@ async def test_callback_receiver_handles_reply_and_unsolicited_push_over_http(tm
             ]
             assert seen[0].request_id == request["request_id"]
             assert seen[1].request_id is None
-            assert seen[1].metadata == {"topic": "news"}
+            assert seen[1].metadata == {}
             async with asyncio.timeout(2):
                 # Callback completion precedes the durable acknowledgement.
                 while True:  # noqa: ASYNC110 - Poll persisted state.
@@ -672,8 +666,8 @@ async def test_real_oauth_narrowed_tokens_enforce_each_mcp_action_scope(tmp_path
             read_token,
             "tools/call",
             {
-                "name": "send_to_app",
-                "arguments": {"kind": "reply", "request_id": request_id, "text": "Forbidden"},
+                "name": "respond_sync",
+                "arguments": {"request_id": request_id, "text": "Forbidden"},
             },
         )
         denied = response.json()
@@ -686,9 +680,7 @@ async def test_real_oauth_narrowed_tokens_enforce_each_mcp_action_scope(tmp_path
         response = await rpc(client, reply_token, "tools/list")
         assert {tool["name"] for tool in response.json()["result"]["tools"]} == {
             "reply",
-            "report_progress",
-            "cancel_request",
-            "send_to_app",
+            "respond_sync",
             "request_artifact_upload",
         }
         response = await rpc(
@@ -696,8 +688,8 @@ async def test_real_oauth_narrowed_tokens_enforce_each_mcp_action_scope(tmp_path
             reply_token,
             "tools/call",
             {
-                "name": "send_to_app",
-                "arguments": {"kind": "reply", "request_id": request_id, "text": "Allowed"},
+                "name": "respond_sync",
+                "arguments": {"request_id": request_id, "text": "Allowed"},
             },
         )
         assert response.json()["result"]["structuredContent"]["text"] == "Allowed"

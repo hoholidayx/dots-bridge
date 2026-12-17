@@ -35,19 +35,16 @@ async def test_cancel_tool_discovery_and_instructions_limit_semantic_replacement
     backend = Backend()
     async with rpc_client(backend) as call:
         tools = (await call("tools/list")).json()["result"]["tools"]
-        tool = next(tool for tool in tools if tool["name"] == "cancel_request")
-    assert set(tool["inputSchema"]["required"]) == {"request_id", "superseded_by"}
+        tool = next(tool for tool in tools if tool["name"] == "respond_sync")
+    assert set(tool["inputSchema"]["required"]) == {"request_id"}
     assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
     assert tool["securitySchemes"][0]["scopes"] == ["messages:reply"]
-    assert tool["annotations"]["idempotentHint"] is True
+    assert tool["annotations"]["idempotentHint"] is False
     assert tool["annotations"]["readOnlyHint"] is False
-    assert "independent requests" in tool["description"]
-    assert "send_to_app" in tool["description"]
-    assert "does not forcibly" in tool["description"]
+    assert "superseded_by" in tool["description"]
     mcp = create_mcp(backend, None)
-    assert mcp.version == "0.7.0"
+    assert mcp.version == "0.9.0"
     assert "Never cancel independent requests" in mcp.instructions
-    assert "latest active request" in mcp.instructions
     assert "no action is needed" in mcp.instructions
 
 
@@ -58,8 +55,8 @@ async def test_cancel_tool_forwards_replacement_and_serializes_safe_errors():
             await call(
                 "tools/call",
                 {
-                    "name": "cancel_request",
-                    "arguments": {"request_id": "old", "superseded_by": "new"},
+                    "name": "respond_sync",
+                    "arguments": {"action": "cancel", "request_id": "old", "superseded_by": "new"},
                 },
             )
         ).json()["result"]
@@ -69,8 +66,12 @@ async def test_cancel_tool_forwards_replacement_and_serializes_safe_errors():
             await call(
                 "tools/call",
                 {
-                    "name": "cancel_request",
-                    "arguments": {"request_id": "completed", "superseded_by": "new"},
+                    "name": "respond_sync",
+                    "arguments": {
+                        "action": "cancel",
+                        "request_id": "completed",
+                        "superseded_by": "new",
+                    },
                 },
             )
         ).json()["result"]
@@ -92,7 +93,10 @@ async def test_cancel_tool_rejects_invalid_arguments_before_backend_call(argumen
     backend = Backend()
     async with rpc_client(backend) as call:
         response = (
-            await call("tools/call", {"name": "cancel_request", "arguments": arguments})
+            await call(
+                "tools/call",
+                {"name": "respond_sync", "arguments": {"action": "cancel", **arguments}},
+            )
         ).json()
     assert "error" in response or response.get("result", {}).get("isError") is True
     assert backend.calls == []
@@ -108,13 +112,13 @@ async def test_cancel_tool_requires_reply_scope():
     backend = Backend()
     async with rpc_client(backend, auth=auth, token="read") as call:
         tools = (await call("tools/list")).json()["result"]["tools"]
-        assert "cancel_request" not in {tool["name"] for tool in tools}
+        assert "respond_sync" not in {tool["name"] for tool in tools}
         failed = (
             await call(
                 "tools/call",
                 {
-                    "name": "cancel_request",
-                    "arguments": {"request_id": "old", "superseded_by": "new"},
+                    "name": "respond_sync",
+                    "arguments": {"action": "cancel", "request_id": "old", "superseded_by": "new"},
                 },
             )
         ).json()
@@ -125,8 +129,8 @@ async def test_cancel_tool_requires_reply_scope():
             await call(
                 "tools/call",
                 {
-                    "name": "cancel_request",
-                    "arguments": {"request_id": "old", "superseded_by": "new"},
+                    "name": "respond_sync",
+                    "arguments": {"action": "cancel", "request_id": "old", "superseded_by": "new"},
                 },
             )
         ).json()["result"]

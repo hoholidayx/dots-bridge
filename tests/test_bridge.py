@@ -748,22 +748,6 @@ async def test_worker_survives_unexpected_adapter_failure_and_recovers_its_lease
     assert "sensitive callback details" not in caplog.text
 
 
-async def test_schema_one_is_migrated_without_losing_queued_messages(bridge, callback):
-    await subscribe(bridge)
-    sent = await bridge.send_message("old schema data")
-
-    def make_schema_one(db):
-        db.execute("ALTER TABLE messages DROP COLUMN reply_cancelled")
-        db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (b"1",))
-
-    await bridge.store.run(make_schema_one)
-    restarted = DotsBridge(bridge.settings, webhook_post=callback)
-    assert await restarted.process_next()
-    result = await restarted.get_message(sent["request_id"])
-    assert result["delivery_status"] == "accepted"
-    assert result["reply_status"] == "pending"
-
-
 async def test_concurrent_initialization_of_same_database_is_safe(settings, callback, clock):
     bridges = [DotsBridge(settings, webhook_post=callback) for _ in range(6)]
     await asyncio.gather(*(bridge.initialize() for bridge in bridges))

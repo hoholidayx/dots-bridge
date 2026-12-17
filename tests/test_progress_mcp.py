@@ -65,7 +65,11 @@ async def rpc_client(backend, *, auth=None, token=None):
                         "io.modelcontextprotocol/clientCapabilities": {},
                     },
                 }
-                request_headers = {"MCP-Protocol-Version": PROTOCOL_VERSION, "Mcp-Method": method}
+                request_headers = {
+                    "Idempotency-Key": "step-1",
+                    "MCP-Protocol-Version": PROTOCOL_VERSION,
+                    "Mcp-Method": method,
+                }
                 if "name" in params:
                     request_headers["Mcp-Name"] = params["name"]
                 return await client.post(
@@ -81,7 +85,7 @@ def arguments(**changes):
     return {
         "request_id": "req_1",
         "text": "検索しています。",
-        "idempotency_key": "step-1",
+        "action": "progress",
         **changes,
     }
 
@@ -90,34 +94,34 @@ async def test_progress_tool_metadata_and_instructions_describe_plain_text_and_f
     backend = Backend()
     async with rpc_client(backend) as call:
         tools = (await call("tools/list")).json()["result"]["tools"]
-        tool = next(tool for tool in tools if tool["name"] == "report_progress")
+        tool = next(tool for tool in tools if tool["name"] == "respond_sync")
         assert tool["annotations"]["readOnlyHint"] is False
         assert tool["annotations"]["destructiveHint"] is False
-        assert tool["annotations"]["idempotentHint"] is True
+        assert tool["annotations"]["idempotentHint"] is False
         assert tool["securitySchemes"] == tool["_meta"]["securitySchemes"]
         assert tool["securitySchemes"][0]["scopes"] == ["messages:reply"]
-        assert set(tool["inputSchema"]["required"]) == {"request_id", "text", "idempotency_key"}
+        assert set(tool["inputSchema"]["required"]) == {"request_id"}
         assert "does not complete" in tool["description"]
-        assert "send_to_app" in tool["description"]
+        assert "progress" in tool["description"]
     instructions = create_mcp(backend, None).instructions
     assert "plain text" in instructions
-    assert "report_progress" in instructions
-    assert "Use send_to_app with kind='reply'" in instructions
+    assert "respond_sync" in instructions
+    assert "final answer" in instructions
 
 
 async def test_progress_tool_forwards_plain_text_and_stable_key_without_finalizing():
     backend = Backend()
     async with rpc_client(backend) as call:
-        payload = {"name": "report_progress", "arguments": arguments()}
+        payload = {"name": "respond_sync", "arguments": arguments()}
         first = (await call("tools/call", payload)).json()["result"]
         repeated = (await call("tools/call", payload)).json()["result"]
         assert first == repeated
         assert first["structuredContent"]["kind"] == "progress"
         assert first["structuredContent"]["text"] == "検索しています。"
-        assert backend.calls == [("req_1", "検索しています。", "step-1")] * 2
+        assert backend.calls == [("req_1", "検索しています。", "inbox:step-1")] * 2
         conflict = (
             await call(
-                "tools/call", {"name": "report_progress", "arguments": arguments(text="別の文章")}
+                "tools/call", {"name": "respond_sync", "arguments": arguments(text="別の文章")}
             )
         ).json()["result"]
         assert conflict["isError"] is True
@@ -133,7 +137,7 @@ async def test_progress_backend_errors_are_safe_tool_errors(request_id, code):
         result = (
             await call(
                 "tools/call",
-                {"name": "report_progress", "arguments": arguments(request_id=request_id)},
+                {"name": "respond_sync", "arguments": arguments(request_id=request_id)},
             )
         ).json()["result"]
         assert result["isError"] is True
@@ -143,21 +147,19 @@ async def test_progress_backend_errors_are_safe_tool_errors(request_id, code):
 @pytest.mark.parametrize(
     "invalid",
     [
-        {"request_id": "req_1", "text": "Missing key"},
+        {"action": "progress", "text": "Missing request"},
         arguments(request_id=""),
         arguments(request_id="x" * 201),
         arguments(text=""),
         arguments(text="x" * 64001),
-        arguments(idempotency_key=""),
-        arguments(idempotency_key="x" * 129),
+        arguments(action="bad"),
+        arguments(superseded_by="new"),
     ],
 )
 async def test_progress_tool_rejects_invalid_arguments_before_backend_call(invalid):
     backend = Backend()
     async with rpc_client(backend) as call:
-        result = (
-            await call("tools/call", {"name": "report_progress", "arguments": invalid})
-        ).json()
+        result = (await call("tools/call", {"name": "respond_sync", "arguments": invalid})).json()
         assert "error" in result or result.get("result", {}).get("isError") is True
         assert backend.calls == []
 
@@ -172,15 +174,15 @@ async def test_progress_tool_requires_reply_scope_and_stays_hidden_from_read_onl
     backend = Backend()
     async with rpc_client(backend, auth=auth, token="read") as call:
         tools = (await call("tools/list")).json()["result"]["tools"]
-        assert "report_progress" not in {tool["name"] for tool in tools}
+        assert "respond_sync" not in {tool["name"] for tool in tools}
         result = (
-            await call("tools/call", {"name": "report_progress", "arguments": arguments()})
+            await call("tools/call", {"name": "respond_sync", "arguments": arguments()})
         ).json()
         assert "error" in result or result.get("result", {}).get("isError") is True
         assert backend.calls == []
     async with rpc_client(backend, auth=auth, token="reply") as call:
         result = (
-            await call("tools/call", {"name": "report_progress", "arguments": arguments()})
+            await call("tools/call", {"name": "respond_sync", "arguments": arguments()})
         ).json()["result"]
         assert result["structuredContent"]["kind"] == "progress"
-        assert backend.calls == [("req_1", "検索しています。", "step-1")]
+        assert backend.calls == [("req_1", "検索しています。", "inbox:step-1")]

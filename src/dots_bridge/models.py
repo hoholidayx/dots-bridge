@@ -198,12 +198,14 @@ EVENT = {
         "type": "object",
         "properties": {
             "request_id": {"type": "string"},
+            "reply_mode": {"const": "inbox"},
             "text": {"type": "string"},
             "channel": {"type": "string"},
             "metadata": {"type": "object", "additionalProperties": True},
             "artifact_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
         },
-        "required": ["request_id", "text", "channel", "metadata"],
+        "required": ["text", "channel", "metadata"],
+        "oneOf": [{"required": ["request_id"]}, {"required": ["reply_mode"]}],
         "additionalProperties": False,
     },
 }

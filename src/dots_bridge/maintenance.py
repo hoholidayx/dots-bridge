@@ -72,7 +72,7 @@ def _active(request, now: float) -> bool:
             request["delivery_status"] not in {"failed", "cancelled"}
             and request["reply"] is None
             and not request["reply_cancelled"]
-            and not json.loads(request["metadata"]).get("pi_dots/inbox")
+            and request["reply_mode"] != "inbox"
             and request["expires_at"] > now
         )
     )
@@ -98,7 +98,7 @@ def _latest_activity(db, request) -> float:
         request["delivery_status"] == "accepted"
         and request["reply"] is None
         and not request["reply_cancelled"]
-        and not json.loads(request["metadata"]).get("pi_dots/inbox")
+        and request["reply_mode"] != "inbox"
     ):
         terminal_at = request["expires_at"]
     return max(
@@ -278,8 +278,7 @@ def _counts(plan: dict) -> dict:
 
 
 def _preview_counts(plan: dict) -> dict:
-    # Older, already saved plans have no push breakdown. Never imply it was zero.
-    return {**_counts(plan), **plan.get("preview", {})}
+    return {**_counts(plan), **plan["preview"]}
 
 
 def _detach(db, kind: str, key: str, artifact: str) -> bool:

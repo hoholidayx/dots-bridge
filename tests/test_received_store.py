@@ -215,40 +215,6 @@ async def test_acknowledgement_rejects_invalid_sequence_types(store, sequence):
     assert caught.value.code == "invalid_received_cursor"
 
 
-@pytest.mark.parametrize("schema_version", [b"1", b"2"])
-async def test_migration_backfills_replies_once_in_deterministic_order(store, schema_version):
-    for request_id in ("b", "c", "a"):
-        await add_request(store, request_id, metadata={"request": request_id})
-
-    def legacy_database(db):
-        db.execute("DROP TABLE received_messages")
-        db.execute("DROP TABLE received_consumers")
-        if schema_version == b"1":
-            db.execute("ALTER TABLE messages DROP COLUMN reply_cancelled")
-        db.execute("UPDATE bridge_meta SET value=? WHERE key='schema'", (schema_version,))
-        db.execute(
-            "UPDATE messages SET reply='legacy', replied_at=100 WHERE request_id IN ('a','b')"
-        )
-        db.execute("UPDATE messages SET reply='latest', replied_at=200 WHERE request_id='c'")
-
-    await store.run(legacy_database)
-    store._ready = False
-    await store.initialize()
-    migrated = await store.list_received()
-    assert [item["request_id"] for item in migrated] == ["a", "b", "c"]
-    assert [item["received_at"] for item in migrated] == [iso8601(100), iso8601(100), iso8601(200)]
-    assert migrated[0]["metadata"] == {"request": "a"}
-    assert (
-        await store.run(
-            lambda db: db.execute("SELECT value FROM bridge_meta WHERE key='schema'").fetchone()[0]
-        )
-        == b"7"
-    )
-    store._ready = False
-    await store.initialize()
-    assert await store.list_received() == migrated
-
-
 async def test_pruning_requests_preserves_receipts_and_checkpoints(store):
     await add_request(store)
     await store.save_reply("request-1", "hello")

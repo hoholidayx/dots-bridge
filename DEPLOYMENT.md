@@ -71,6 +71,17 @@ flowchart TB
 
 三个运行目录的 `service` 和 Bridge 目录的 `openai-service` 脚本均支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
 
+## 0.9.0 · PI-6 断代切换
+
+**本版使用 schema 8。** 旧库启动时返回 `storage_version`，不会自动清空。部署前先核对是否已获准清空共用数据。下列清空流程仅适用于本次明确要求全量重置的切换，后续正常升级、重启均不执行。
+
+1. 暂停绑定 Bot 的 Pi 进程，核对无在途同步请求，依次停止 OpenAI Connector 和 Bridge。记录订阅和连接配置的数量，保留 OAuth、订阅和密钥校验记录。
+2. 在写入已停止的窗口内，按 Bridge 的附件对象键删除 R2 原件，重新列举确认。再清空消息、收件、消费进度、移除标记、维护计划与附件表，重建业务表并核对空库。验收 Bot 保留绑定目标和连接配置，清空通知与预览，使用新消费标识、零游标和 v4 空发件库。仅清本插件数据，Orca 聊天和其他 Bot 不变。
+3. 启动 Bridge、Connector，独立复查 PID、监听端口、健康检查和 NAS HTTPS。Dot 端刷新工具列表，异步事件的 `data.reply_mode` 为 `inbox`，没有请求 ID。每条消息用一次 `reply(text, attachments)`。同步和 OpenAI 事件用 `respond_sync(request_id, text, attachments)`，可选进度与取消动作。旧工具名已移除。
+4. `features.inbox` 是 Pi 唯一收件开关。重载后核对 `/dots bind`、先入队后多次收件、ACK、正文和附件。排障时查出站请求 ID、入站回执 ID 和消费序号，两个方向独立。停收时关闭该开关并重载。回退需使用兼容 schema 8 的代码，旧快照不能用来恢复本次已清空的数据。
+
+以下旧版部署记录保留用于查阅。
+
 ## 0.8.0 · PI-6 单收件箱
 
 **2026-12-17 部署。** 阿里云 VPS 源码与非 editable 安装包为 dots-bridge `9603fc7`，Bridge 和 OpenAI Connector 使用同一独立 uv 环境，除应用包外依赖版本一致。切换时在途请求为零。未改生产配置、SQLite schema 7、Tailscale、NAS HTTPS、Cloudflare、日志轮转或后台托管。重新登录后两服务的 PID、监听、健康检查正常，Mac 通过 NAS 核对订阅与两个模型。仅「Pi Dots 验收」安装 pi-dots `a1f7c7c`（运行中的收件进程为 `4ffd99e`，后续只新增追踪标记、报表、测试和文档。下次启动加载新标记） 并开启 `features.inbox`，沿用第 3 代绑定和既有游标。
@@ -212,7 +223,7 @@ bucket = "<PRIVATE_R2_BUCKET>"
 
 图中的虚线表示附件数据流。Dot 和应用使用短期 URL 直接上传和下载。无引用附件可由 Bridge 的云端清理移除。[附件协议](docs/reference.md#attachments-and-final-sends)
 
-从 schema 5 升级到当前版本时，暂停 Dot 监听和主动推送任务，等在途请求完成，停止 Bridge 并备份 SQLite 和配置。当前版本会直接迁移到 schema 7。早期附件版的 schema 6 也会自动升级到 7。重启后刷新 Dot 的工具列表，用新版技能更新任务指令。回复使用 `send_to_app(kind="reply", request_id=...)`，主动推送使用 `kind="push"`。验证纯文本双向收发后再恢复日常任务。需要回退至 schema 5 时，使用升级前备份，并保留升级后的数据库以供恢复期间产生的记录。
+当前版本使用 schema 8。跨旧版本的处理见上方 0.9.0 断代切换说明。
 
 ## Cloudflare 公网入口
 
@@ -381,7 +392,7 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 | 公网 MCP 或 OAuth 发现失败 | 核对 Cloudflare Tunnel 源站和 WAF 放行路径，按 Ray ID 查询 Cloudflare Security Events。 |
 | 订阅请求报 `challenge_failed` | 检查 Mihomo、经代理的 DNS 解析和回调主机的 HTTPS 可达性。 |
 | 提交报 `no_subscription` 或 `subscription_required` | 用 `list_subscriptions` 核对有效订阅和 channel。多条匹配时选择目标 `subscription_id`。 |
-| 投递已 `accepted`，回复仍 `pending` | 按 `request_id` 查 Dot 的执行记录和 `send_to_app(kind="reply")` 调用。调用方超时后可继续查询原请求。 |
+| 投递已 `accepted`，回复仍 `pending` | 按 `request_id` 查 Dot 的执行记录和 `respond_sync` 调用。调用方超时后可继续查询原请求。 |
 | 附件下载失败 | 签名链接过期时重新获取下载授权。已确认 R2 原件丢失时，核对对象备份。 |
 
 ## 清理云端记录
@@ -480,7 +491,7 @@ VPS 备份目录为 `runtime/releases/bridge-0.7.5-a259828-20261215/`。内含 `
 ### 常规备份
 
 - VPS 在停止 Bridge 后备份 `runtime` 中的 `bridge.toml`、`db_path` 对应的 SQLite 文件及可能存在的 WAL。保留原 `storage_key`，并在受保护的备份中保存各服务的管理脚本、权限信息、Tunnel 与代理配置、R2 凭据。源码恢复自对应 Git 版本，运行环境按锁文件重建。
-- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。当前恢复点均使用 schema 7。
+- VPS 回滚优先恢复旧代码及配置，并在 NAS 恢复此前的 Nginx 配置。旧 schema 7 恢复点仅适用于当时的版本。
 - R2 对象按对象备份恢复。NAS 备份 Nginx 配置和 TLS 材料，客户端保管 NAS 信任证书。
 
 ### Mac 现用文件

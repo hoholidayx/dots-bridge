@@ -210,37 +210,20 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     """Build the MCP endpoint used by dots, with draft webhook Events support."""
     mcp = FastMCP(
         "dots-bridge",
-        version="0.7.0",
+        version="0.9.0",
         auth=auth,
         instructions=(
-            "This bridge connects its owner's application to this dot. Subscribe to "
-            "app.message.created only when the owner asks. For events marked "
-            "metadata['pi_dots/inbox']=true use reply(text, attachments) once per message, "
-            "including late results. No request ID, progress or final call is needed. "
-            "For all other events use the single-final-reply protocol below. Each event contains a "
-            "request_id and application text. When the owner has requested replies "
-            "through this bridge, call send_to_app with kind='reply', that request_id and your "
-            "final response. get_message retrieves the original request. Only one "
-            "final reply is stored per request; retry the same reply if needed. "
-            "You may call report_progress with the request_id and plain text to "
-            "send intermediate updates. Each new update needs its own unique "
-            "idempotency_key; reuse that key only when retrying the same update. "
-            "Progress leaves the request open. Use send_to_app with kind='reply' for "
-            "the final response. "
-            "Only when a later request clearly replaces an unfinished earlier request, "
-            "call cancel_request with the obsolete request_id and the newer request's ID "
-            "as superseded_by. Never cancel independent requests. Normal completion, "
-            "including a conclusion that no action is needed, requires a final reply. "
-            "Always send a final reply for the latest active request. Cancellation closes "
-            "the bridge request; it does not forcibly interrupt this dot's execution. "
-            "When the owner authorizes proactive messages, call send_to_app with kind='push' to "
-            "send application messages without a prior request or subscription. "
-            "Give each new proactive message a unique idempotency_key "
-            "and reuse that key when retrying the same message. "
-            "For attachments, call request_artifact_upload, PUT the original bytes "
-            "using the returned headers, then include artifact_ids in send_to_app. "
-            "Use get_artifact_download for attachment IDs in an incoming request. "
-            "Continue to apply the owner's normal approval requirements."
+            "Subscribe to app.message.created only when the owner asks. "
+            "For data.reply_mode=inbox send each message with reply(text, attachments). "
+            "Use reply again for later results or authorized independent messages. "
+            "Inbox messages need no request ID or final call. "
+            "Other events are synchronous. Use respond_sync with their request_id and one "
+            "final answer, including when no action is needed. A progress action sends plain "
+            "text and leaves the request open. Cancel only a request clearly superseded by "
+            "another. Never cancel independent requests. "
+            "Use get_artifact_download for incoming files. For outgoing files use "
+            "request_artifact_upload, PUT original bytes, then pass the ordered artifact IDs "
+            "as attachments. Follow the owner's normal approval requirements."
         ),
     )
     read_auth = require_scopes("events:read") if auth is not None else None
@@ -290,14 +273,19 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     async def get_message(
         request_id: Annotated[str, Field(min_length=1, max_length=200)],
     ) -> dict[str, Any]:
-        """Read an event and its attachments. Inbox events stay open for any number of messages."""
+        """Read event data. Inbox events allow independent messages at any time."""
         try:
             message = await bridge.get_message(request_id)
             bridge.trace.emit("dot_read", request_id)
-            # The app does not wait for a final answer. A Dot checking the event
-            # before answering still needs to see an open request, even after a send.
             if message.get("reply_status") == "not_requested":
-                return {**message, "reply_mode": "inbox", "reply_status": "pending"}
+                return {
+                    "reply_mode": "inbox",
+                    **{
+                        key: message[key]
+                        for key in ("text", "channel", "metadata", "artifact_ids")
+                        if key in message
+                    },
+                }
             return message
         except BridgeError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -306,124 +294,42 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
         annotations={
             "readOnlyHint": False,
             "destructiveHint": False,
-            "idempotentHint": True,
+            "idempotentHint": False,
             "openWorldHint": False,
         },
         auth=reply_auth,
         meta=_security_meta("messages:reply"),
     )
-    async def report_progress(
+    async def respond_sync(
         request_id: Annotated[str, Field(min_length=1, max_length=200)],
-        text: Annotated[str, Field(min_length=1, max_length=64000)],
-        idempotency_key: Annotated[
-            str,
-            Field(
-                min_length=1,
-                max_length=128,
-                description=(
-                    "A unique key for this progress update. Reuse it on retries of the same "
-                    "update and choose a different key for each new update."
-                ),
-            ),
-        ],
-    ) -> dict[str, Any]:
-        """Send a plain-text intermediate update for an application request.
-
-        This does not complete the request or replace its final reply. Call
-        send_to_app with kind="reply" and the same request_id for the final response.
-        Retrying the same request_id, idempotency_key and text does not duplicate
-        the update; reusing the key with different text is rejected.
-        """
-        try:
-            return await bridge.report_progress(request_id, text, idempotency_key=idempotency_key)
-        except BridgeError as exc:
-            raise ToolError(f"{exc.code}: {exc.message}") from None
-
-    @mcp.tool(
-        annotations={
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False,
-        },
-        auth=reply_auth,
-        meta=_security_meta("messages:reply"),
-    )
-    async def cancel_request(
-        request_id: Annotated[str, Field(min_length=1, max_length=200)],
-        superseded_by: Annotated[str, Field(min_length=1, max_length=200)],
-    ) -> dict[str, Any]:
-        """Cancel an obsolete unfinished request clearly replaced by a newer request.
-
-        superseded_by must name a real, newer request for the same channel and
-        subscription. Do not cancel independent requests. For normal completion
-        or a conclusion that nothing needs doing, send a final reply with send_to_app.
-        Always provide a final reply for the latest active request. Repeating the
-        same request_id and superseded_by is idempotent; another replacement is
-        rejected. This marks the bridge request as cancelled and does not forcibly
-        interrupt dots execution.
-        """
-        try:
-            return await bridge.cancel_request(request_id, superseded_by=superseded_by)
-        except BridgeError as exc:
-            raise ToolError(f"{exc.code}: {exc.message}") from None
-
-    @mcp.tool(
-        annotations={
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False,
-        },
-        auth=reply_auth,
-        meta=_security_meta("messages:reply"),
-    )
-    async def send_to_app(
-        kind: SendKind,
         text: Annotated[str, Field(max_length=64000)] = "",
-        request_id: Annotated[str, Field(min_length=1, max_length=200)] | None = None,
-        idempotency_key: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
-        channel: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[\w.-]+$")]
-        | None = None,
-        metadata: dict[str, Any] | None = None,
-        artifact_ids: ArtifactIds | None = None,
+        attachments: ArtifactIds | None = None,
+        action: Literal["final", "progress", "cancel"] = "final",
+        superseded_by: Annotated[str, Field(min_length=1, max_length=200)] | None = None,
     ) -> dict[str, Any]:
-        """Send a final reply or an owner-authorized proactive message to the application.
+        """Respond to a synchronous application or OpenAI request with its request_id.
 
-        Prefer reply(text, attachments) for inbox messages. For a legacy request
-        use kind="reply" and the original request_id for a final response. The
-        reply inherits the request's channel and metadata. Use kind="push" with
-        a stable idempotency_key for an independent message. Push defaults to
-        channel "default" and needs no request or event subscription.
-        Provide text, uploaded artifact_ids, or both. Keep all content and its
-        identifiers the same when retrying a logical send.
+        The default final sends text, attachments or both. A plain text progress update
+        does not complete the request. Cancel only a replaced request using superseded_by.
+        For inbox events, use reply instead.
         """
         try:
-            if kind == "push" and not any(
-                v is not None for v in (channel, request_id, metadata, idempotency_key)
-            ):
-                return await bridge.reply(text, artifact_ids, send_key=_send_key())
-            # A Dot with cached tools may still call the legacy final-answer tool.
-            if kind == "reply" and request_id:
-                target = await bridge.get_message(request_id)
-                if target.get("reply_status") == "not_requested":
-                    receipt = await bridge.reply(text, artifact_ids, send_key=_send_key())
-                    bridge.trace.emit("dot_legacy_reply", request_id, receipt=receipt["id"])
-                    return receipt
-            return await bridge.send_to_app(
-                text,
-                kind=kind,
-                request_id=request_id,
-                channel=channel,
-                metadata=metadata,
-                idempotency_key=idempotency_key,
-                artifact_ids=artifact_ids,
+            if action == "cancel" and superseded_by and not text and not attachments:
+                return await bridge.cancel_request(request_id, superseded_by=superseded_by)
+            if action == "progress" and text and not attachments and not superseded_by:
+                return await bridge.report_progress(request_id, text, idempotency_key=_send_key())
+            if action == "final" and not superseded_by and (text or attachments):
+                return await bridge.send_to_app(
+                    text, kind="reply", request_id=request_id, artifact_ids=attachments
+                )
+            raise ToolError(
+                "Use text or attachments for final, text for progress, or superseded_by for cancel."
             )
         except BridgeError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
 
     @mcp.tool(
-        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
         auth=reply_auth,
         meta=_security_meta("messages:reply"),
     )

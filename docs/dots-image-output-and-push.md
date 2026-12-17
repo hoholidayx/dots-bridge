@@ -142,7 +142,7 @@ pi.sendMessage({
 
 ### 4.1 单会话绑定
 
-Dot 使用 `send_to_app(kind="push", channel=..., idempotency_key=..., text=..., artifact_ids=...)`。主动推送没有原请求 ID。**首版仅提供一个 `/dots` 命令，接受 `bind` 和 `unbind` 两个操作。同一套插件配置同时只允许一个收件单聊。** 仅影响主动推送，对话回复和 PI-5 派单结果仍按请求归属投递。
+Dot 使用 `reply(text=..., attachments=...)`。主动推送没有原请求 ID。**首版仅提供一个 `/dots` 命令，接受 `bind` 和 `unbind` 两个操作。同一套插件配置同时只允许一个收件单聊。** 仅影响主动推送，对话回复和 PI-5 派单结果仍按请求归属投递。
 
 | 操作 | 预期行为 |
 | --- | --- |
