@@ -436,9 +436,11 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 
 ## 备份与恢复
 
-### 2026-12-17 发布环境复核
+### 2026-12-17 发布环境复核与清理
 
-在 VPS 的 `runtime/` 下执行 `find . -name pyvenv.cfg -print`。`releases/` 仍有 0.7.2、0.7.3、0.7.4 三套回退环境。0.7.6 只保留 wheel。`venv/` 是在用的 0.9.0。`run/acceptance-457909a/` 下另有 11 月 11 日的三套 0.7.0 验收环境（`venv`、`venv.failed`、`venv.retry.failed`），合计约 297 MiB。本次只读清点，未改动这些目录。
+确认线上 Bridge 和 OpenAI Connector 均使用 `runtime/venv/` 的 0.9.0，旧目录无进程占用后，删除 `runtime/run/acceptance-457909a/` 下的 `venv`、`venv.failed`、`venv.retry.failed`。三套环境均为 11 月 11 日的 0.7.0 验收产物，删除前合计占用 310,607,872 字节（约 296.2 MiB）。保留该目录的其他内容。清理前后 8765、8766 的 `/health` 均返回 HTTP 200，服务未重启。
+
+在 VPS 的 `runtime/` 下执行 `find . -name pyvenv.cfg -print` 复核。除在用环境外，Python 环境副本从 6 套减至 3 套，均位于 `releases/`，版本为 0.7.2、0.7.3、0.7.4。0.7.6 只保留 wheel。后续清点同时检查 `run/` 中的临时验收环境。
 
 ### 2026-12-16 备份清点与清理
 
