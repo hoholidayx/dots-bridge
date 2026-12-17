@@ -65,6 +65,10 @@ async def test_inbox_no_final_even_with_cached_tools_and_unrelated_sync(tmp_path
         assert event["text"] == "hello" and event["metadata"] == {"pi_dots/inbox": True}
         assert not await bridge.process_next()
         sync = await bridge.send_message("normal", channel="chat")
+        event_read = await call_tool(
+            client, token, "get_message", request_id=incoming["request_id"]
+        )
+        assert event_read["reply_mode"] == "inbox" and event_read["reply_status"] == "pending"
         await call_tool(client, token, "reply", text="early")
         await call_tool(
             client, token, "send_to_app", kind="reply", request_id=sync["request_id"], text="final"
@@ -83,3 +87,10 @@ async def test_inbox_no_final_even_with_cached_tools_and_unrelated_sync(tmp_path
         assert [r["text"] for r in rows] == ["early", "final", "late", "later"]
         assert (await bridge.get_message(sync["request_id"]))["reply"] == "final"
         assert (await bridge.get_message(incoming["request_id"]))["reply"] is None
+        assert (
+            await call_tool(client, token, "get_message", request_id=incoming["request_id"])
+            == event_read
+        )
+        assert (await bridge.get_message(incoming["request_id"]))["reply_status"] == "not_requested"
+        status = await call_tool(client, token, "get_message", request_id=sync["request_id"])
+        assert status["reply_status"] == "replied" and "reply_mode" not in status

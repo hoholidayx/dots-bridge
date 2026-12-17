@@ -362,6 +362,11 @@ Each call appends a push to that channel with a null request ID. A repeated tran
 idempotency key identifies a retry. With no stable key each invocation is distinct.
 Read and acknowledge messages through the existing channel inbox.
 
+Dot's MCP `get_message` lists inbox events as `reply_mode: "inbox"` and
+`reply_status: "pending"` so existing listeners recognize that they can answer.
+The event stays open after each send. Native HTTP and Host MCP use
+`not_requested` to indicate that the app is not waiting for a final answer.
+
 ### Attachments and final sends
 
 Use `send_to_app(kind="reply", request_id=...)` to complete an application request.

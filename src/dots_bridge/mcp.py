@@ -290,10 +290,14 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     async def get_message(
         request_id: Annotated[str, Field(min_length=1, max_length=200)],
     ) -> dict[str, Any]:
-        """Read a bridge request by request_id, including its text and metadata."""
+        """Read an event and its attachments. Inbox events stay open for any number of messages."""
         try:
             message = await bridge.get_message(request_id)
             bridge.trace.emit("dot_read", request_id)
+            # The app does not wait for a final answer. A Dot checking the event
+            # before answering still needs to see an open request, even after a send.
+            if message.get("reply_status") == "not_requested":
+                return {**message, "reply_mode": "inbox", "reply_status": "pending"}
             return message
         except BridgeError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None

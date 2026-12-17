@@ -24,6 +24,8 @@ reply(attachments=[第三张图片引用])
 
 ## 同步边界与验收
 
+Dot 侧 MCP 的 `get_message` 将此类事件标为 `reply_mode=inbox` 和 `reply_status=pending`，兼容先核对事件是否仍可回复的监听器。每次发信后仍可继续发。应用侧原生 HTTP 和 Host MCP 保留 `not_requested`，表示应用无需等终答。两边共用一条事件记录，不为来信建立请求关联。
+
 同步 Pi、OpenAI REST/SSE、Responses WebSocket、Images 仍使用单终答协议。普通客户端省略 `reply_mode`，`send_to_app(kind="reply", request_id=...)` 完成原请求。请求型 `progress/reply/cancel` 不额外生成收件箱气泡。旧工具目录可使用 `send_to_app(kind="push", text=...)` 向默认收件箱发送。旧终答工具若明确引用已标记的收件箱请求，适配层会将该次发送转为独立消息。
 
 自动化复现用 `.venv/bin/python -m pytest -q tests/test_inbox.py`，覆盖无请求发送、同文两次、图文和纯图、稳定键重放与冲突、并发同步请求隔离。夹具使用临时 SQLite、HTTP/MCP、模拟回调和对象存储。其他回归见 [Development](../README.md#development)。
