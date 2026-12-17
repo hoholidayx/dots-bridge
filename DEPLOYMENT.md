@@ -71,6 +71,16 @@ flowchart TB
 
 三个运行目录的 `service` 和 Bridge 目录的 `openai-service` 脚本均支持 `start`、`stop`、`restart` 和 `status`。进程使用各自的系统用户。恢复到新 VPS 时，随运行目录恢复管理脚本，重建对应的系统用户和目录权限。为服务账户提供到各自目录的路径遍历权限，并按账户设置凭据文件的读取权限。迁移 Bridge 前停服务，并一起备份配置与 SQLite 数据，保留用于读取现有订阅数据的存储密钥。
 
+## 0.8.0 · PI-6 单收件箱
+
+**2026-12-17 部署。** 阿里云 VPS 源码与非 editable 安装包为 dots-bridge `9603fc7`，Bridge 和 OpenAI Connector 使用同一独立 uv 环境，除应用包外依赖版本一致。切换时在途请求为零。未改生产配置、SQLite schema 7、Tailscale、NAS HTTPS、Cloudflare、日志轮转或后台托管。重新登录后两服务的 PID、监听、健康检查正常，Mac 通过 NAS 核对订阅与两个模型。仅「Pi Dots 验收」安装 pi-dots `a1f7c7c`（运行中的收件进程为 `4ffd99e`，后续只新增追踪标记、报表、测试和文档。下次启动加载新标记） 并开启 `features.inbox`，沿用第 3 代绑定和既有游标。
+
+- **发送。** 异步直聊及委托提交 `reply_mode=inbox`。应用 API 的 `reply_status=not_requested` 时只看 `delivery_status` 跟踪投递。检查在途请求时，已投递且不要求终答的记录无需等到过期。Dot 端 MCP 的 `get_message` 对同一事件返回 `reply_mode=inbox` 和 `reply_status=pending`，表示可以继续发信。入队、Webhook 接受与来信展示是三个独立环节。
+- **接收。** 频道默认 `default`。Dot 调用 `reply(text, attachments)`，每条独立生成 `kind=push` 且 `request_id=null` 的收件记录。Dot 工具目录变更后可重新扫描。绑定聊天的 Pi 进程约每 2 秒收件，空闲时逐条展示。其他聊天不会分走消息。验收前在目标聊天执行 `/dots bind` 可核对绑定，换绑期间按原规则仅汇总旧推送。切换模型后系统行可能只显示路径。
+- **实机。** 旧模式对照 P6C 收到单终答 159。新版通过 NAS 原生 API 向同一订阅提交合成消息，真实 Dot 回复 P6A（160）、分条回复 P6N（161、162）和先文字后回图 P6I（163、164）。五条独立收件记录的 `request_id` 均为空，ACK 到 164。Pi 会话及 Orca journal 各有五条助手消息，图片预览已生成。桌面在锁屏前实测 157、158 离线同文分两个回合和 156 可打开大图。未实测新 `reply` 工具名、最终版本桌面发件和本版 iPhone。带具体工具指令的 P6B 仅观察到读取。
+- **排障。** `dot_read` 表示 Dot 调用过读取工具，`dot_reply` 为新接口，`dot_legacy_reply` 为旧终答工具转入收件箱。 入站按回执 ID、序号对照服务端 `push_saved` 与 Pi 的 `push_saved`、`push_ack`、`push_display`。ACK 只表示已落盘。与出站请求不做按时间或按正文配对。工具调用缺少稳定传输键时，重复调用按新消息处理。
+- **停用与回退。** 先在绑定聊天收完待展示消息，停用 `features.inbox` 并重载，`features.push` 单独控制 PI-4。需退回 0.7.7 时先确认无新版提交，按现有部署流程用 `3b4d4ec` 和锁文件重建环境。先停 Connector 再停 Bridge，切换后反序启动。保留配置与数据库，已写入的独立消息仍是标准收件回执。
+
 ## 0.7.7 链路追踪与日志轮转
 
 **2026-12-17 上线核对。** VPS 已部署 Bridge 0.7.7 应用提交 `5469014`，27 个 Python 文件与检出源码一致。独立验收 Bot 安装 pi-dots `80e3edc`，仅该 Bot 开启 `features.trace`。Bridge 追踪开关已打开，四个启动脚本均已应用轮转。重启后在另一 SSH 会话核对所有服务与读管道进程处于独立会话，标准输入输出已脱离终端。Mihomo 自行处理 SIGHUP，其他三个服务和四个读取进程忽略该信号。Mac 通过 NAS 访问健康检查、订阅和模型目录均返回 200。未改变原配置、数据库结构或服务托管方式。
