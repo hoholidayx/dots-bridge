@@ -132,6 +132,7 @@ async def test_modern_discovery_and_tools_survive_sdk_wire_validation():
 
         tools = (await call("tools/list")).json()["result"]["tools"]
         assert {tool["name"] for tool in tools} == {
+            "reply",
             "get_current_user",
             "get_message",
             "report_progress",
@@ -274,7 +275,7 @@ async def test_push_tool_needs_no_request_or_subscription_and_preserves_metadata
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"text": "Hello"},
+        {"text": "Hello", "channel": "explicit"},
         {"text": "", "idempotency_key": "key"},
         {"text": "x" * 64001, "idempotency_key": "key"},
         {"text": "Hello", "idempotency_key": ""},
@@ -349,6 +350,7 @@ async def test_authenticated_http_enforces_event_and_reply_scopes():
         assert error["data"]["reason"] == "insufficient_scope"
         tools = (await call("tools/list")).json()["result"]["tools"]
         assert {tool["name"] for tool in tools} == {
+            "reply",
             "send_to_app",
             "request_artifact_upload",
             "report_progress",

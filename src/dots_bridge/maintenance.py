@@ -72,6 +72,7 @@ def _active(request, now: float) -> bool:
             request["delivery_status"] not in {"failed", "cancelled"}
             and request["reply"] is None
             and not request["reply_cancelled"]
+            and not json.loads(request["metadata"]).get("pi_dots/inbox")
             and request["expires_at"] > now
         )
     )
@@ -97,6 +98,7 @@ def _latest_activity(db, request) -> float:
         request["delivery_status"] == "accepted"
         and request["reply"] is None
         and not request["reply_cancelled"]
+        and not json.loads(request["metadata"]).get("pi_dots/inbox")
     ):
         terminal_at = request["expires_at"]
     return max(

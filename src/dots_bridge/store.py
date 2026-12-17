@@ -1102,6 +1102,8 @@ def public_message(row: dict) -> dict[str, Any]:
         result["cancelled_at"] = (
             iso8601(row["cancelled_at"]) if row["cancelled_at"] is not None else None
         )
+    if result["metadata"].get("pi_dots/inbox") is True:
+        result["reply_status"] = "not_requested"
     for field in ("artifact_ids", "reply_artifact_ids"):
         ids = json.loads(row[field])
         if ids:

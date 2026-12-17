@@ -32,7 +32,7 @@ dots supplies the callback URL and Webhook secret to the server when subscribing
 You do not need to register your public ngrok URL manually as an event delivery destination.
 
 The published listing includes the `app.message.created` event and these tools:
-`get_current_user`, `get_message`, `report_progress`, `cancel_request`, `send_to_app`,
+`get_current_user`, `get_message`, `reply`, `report_progress`, `cancel_request`, `send_to_app`,
 `request_artifact_upload`, and `get_artifact_download`.
 Rescan the tools in dots after changing tools or events.
 Connecting the plugin and subscribing to events are separate steps.
@@ -341,7 +341,7 @@ The response includes fields such as `request_id`, `event_id`, `delivery_status`
 | Field | Values and meaning |
 | --- | --- |
 | `delivery_status` | `queued` / `delivering` / `accepted` / `failed` / `cancelled` |
-| `reply_status` | `pending` / `replied` / `expired` / `cancelled` |
+| `reply_status` | `pending` / `replied` / `expired` / `cancelled` / `not_requested` (inbox mode only) |
 | `reply` | Stored final reply, or `null` while awaiting a reply |
 | `superseded_by` / `cancelled_at` | Replacement request ID and cancellation time; returned only for cancellation by supersession |
 | `attempts` | Number of Webhook delivery attempts |
@@ -351,6 +351,16 @@ The response includes fields such as `request_id`, `event_id`, `delivery_status`
 **202 means the request was saved; `accepted` means the dots Webhook accepted the HTTP delivery.**
 A completed answer is indicated by a reply saved through `send_to_app(kind="reply", request_id=...)`, which sets `reply_status` to `replied`.
 Calling `report_progress` leaves `reply_status` as `pending`.
+
+### Single inbox
+
+For [PI-6](pi-6-messages.md), send `reply_mode: "inbox"` on `POST /api/messages` using
+the configured `inbox_channel` (default `default`). The request tracks webhook delivery
+only. The response has `reply_status: "not_requested"`. Dot calls `reply(text?, attachments?)`
+once per independent message. The ordered attachments are uploaded artifact handles.
+Each call appends a push to that channel with a null request ID. A repeated transport
+idempotency key identifies a retry. With no stable key each invocation is distinct.
+Read and acknowledge messages through the existing channel inbox.
 
 ### Attachments and final sends
 

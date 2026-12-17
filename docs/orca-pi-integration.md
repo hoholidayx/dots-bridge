@@ -1,5 +1,7 @@
 # Orca 原生单聊接入 Dots Bridge 的 Pi 扩展设计
 
+> **PI-6 实现**见[Dot 单收件箱](pi-6-messages.md)。模型发送消息时无需填写 ID，所有异步消息进入唯一绑定单聊。下文保留早期单终答设计与验证范围。
+
 **独立 Pi 扩展 `pi-dots` 已完成 PI-0 本地核验、PI-1 桌面单聊文字和 PI-2 双图实测。** 验收 Bot 使用 DeepSeek V4.1 Flash → Dots → DeepSeek V4.1 Flash，切回后能在原分支引用 Dots 的回答。Qwen 用于离线验证。对话模式只向 Dot 发送核实过的本轮原文及图片。[异步派单](#async-delegation)仍在规划中。
 
 ## 接入边界与安装

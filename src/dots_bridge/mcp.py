@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal, Protocol
+from uuid import uuid4
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AuthProvider, require_scopes
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_context
 from fastmcp.server.extensions import MethodBinding, ServerExtension
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.shared.exceptions import MCPError
@@ -60,6 +61,8 @@ class BridgeBackend(Protocol):
     async def get_artifact_download(self, artifact_id: str) -> dict[str, Any]: ...
 
     async def get_message(self, request_id: str) -> dict[str, Any]: ...
+
+    async def reply(self, text: str, attachments: list[str] | None, *, send_key: str) -> dict: ...
 
 
 class _WebhookDestination(BaseModel):
@@ -184,6 +187,23 @@ def _security_meta(scope: str) -> dict[str, Any]:
     return {"securitySchemes": [{"type": "oauth2", "scopes": [scope]}]}
 
 
+def _send_key() -> str:
+    # Stateless clients may reuse the JSON-RPC id on every call. Only a per-call
+    # key can distinguish a retry from a second intentional identical message.
+    ctx = get_context().request_context
+    meta = ctx.meta if ctx and ctx.meta else {}
+    headers = ctx.request.headers if ctx and ctx.request else {}
+    for key in (
+        headers.get("idempotency-key"),
+        meta.get("io.modelcontextprotocol/idempotencyKey"),
+        meta.get("openai/toolInvocationId"),
+        meta.get("openai/toolCallId"),
+    ):
+        if isinstance(key, str) and 0 < len(key) <= 122:
+            return "inbox:" + key
+    return "inbox:" + uuid4().hex
+
+
 def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     """Build the MCP endpoint used by dots, with draft webhook Events support."""
     mcp = FastMCP(
@@ -192,7 +212,10 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
         auth=auth,
         instructions=(
             "This bridge connects its owner's application to this dot. Subscribe to "
-            "app.message.created only when the owner asks. Each event contains a "
+            "app.message.created only when the owner asks. For events marked "
+            "metadata['pi_dots/inbox']=true use reply(text, attachments) once per message, "
+            "including late results. No request ID, progress or final call is needed. "
+            "For all other events use the single-final-reply protocol below. Each event contains a "
             "request_id and application text. When the owner has requested replies "
             "through this bridge, call send_to_app with kind='reply', that request_id and your "
             "final response. get_message retrieves the original request. Only one "
@@ -229,6 +252,32 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     async def get_current_user() -> dict[str, str]:
         """Return the connected application owner's ID."""
         return {"user_id": bridge.owner_user_id}
+
+    @mcp.tool(
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        auth=reply_auth,
+        meta=_security_meta("messages:reply"),
+    )
+    async def reply(
+        text: Annotated[str, Field(max_length=64000)] = "",
+        attachments: ArtifactIds | None = None,
+    ) -> dict[str, Any]:
+        """Send one message to the owner's bound inbox. Call again for another message.
+
+        For inbox events and authorized proactive messages. Pass text, ordered
+        uploaded attachments (artifact handles from request_artifact_upload), or both.
+        No request, channel, completion flag or idempotency key is required.
+        """
+        try:
+            await bridge.reply(text, attachments, send_key=_send_key())
+            return {"sent": True}
+        except BridgeError as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from None
 
     @mcp.tool(
         annotations={"readOnlyHint": True, "openWorldHint": False},
@@ -332,7 +381,8 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
     ) -> dict[str, Any]:
         """Send a final reply or an owner-authorized proactive message to the application.
 
-        Use kind="reply" and the original request_id for a final response. The
+        Prefer reply(text, attachments) for inbox messages. For a legacy request
+        use kind="reply" and the original request_id for a final response. The
         reply inherits the request's channel and metadata. Use kind="push" with
         a stable idempotency_key for an independent message. Push defaults to
         channel "default" and needs no request or event subscription.
@@ -340,6 +390,15 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
         identifiers the same when retrying a logical send.
         """
         try:
+            if kind == "push" and not any(
+                v is not None for v in (channel, request_id, metadata, idempotency_key)
+            ):
+                return await bridge.reply(text, artifact_ids, send_key=_send_key())
+            # A Dot with cached tools may still call the legacy final-answer tool.
+            if kind == "reply" and request_id:
+                target = await bridge.get_message(request_id)
+                if target.get("reply_status") == "not_requested":
+                    return await bridge.reply(text, artifact_ids, send_key=_send_key())
             return await bridge.send_to_app(
                 text,
                 kind=kind,
@@ -361,7 +420,7 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
         filename: Annotated[str, Field(min_length=1, max_length=255)],
         size_bytes: Annotated[int, Field(ge=0, le=MAX_ARTIFACT_BYTES, strict=True)],
         content_md5: Annotated[str, Field(min_length=24, max_length=24)],
-        idempotency_key: Annotated[str, Field(min_length=1, max_length=128)],
+        idempotency_key: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
         content_type: Annotated[str, Field(max_length=255)] = OBJECT_CONTENT_TYPE,
     ) -> dict[str, Any]:
         """Get a one-object upload URL for original file bytes and a reusable artifact_id.
@@ -376,7 +435,7 @@ def create_mcp(bridge: BridgeBackend, auth: AuthProvider | None) -> FastMCP:
                     "filename": filename,
                     "size_bytes": size_bytes,
                     "content_md5": content_md5,
-                    "idempotency_key": idempotency_key,
+                    "idempotency_key": idempotency_key or _send_key(),
                     "content_type": content_type,
                 }
             )

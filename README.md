@@ -3,6 +3,8 @@
 A Python bridge between external applications and OpenAI dots, using HTTP and MCP Events.
 Send requests to dots, receive progress updates and final replies, and handle push messages from dots in your application.
 
+[Single inbox (PI-6)](docs/pi-6-messages.md) lets dots send any number of independent messages with `reply(text, attachments)`. OpenAI-compatible calls retain their single final answer.
+
 [dots](https://openai.com/index/introducing-dots/) are OpenAI's always-on AI agents in ChatGPT. Each dot works in the background using its own cloud computer and the apps you connect.
 dots-bridge connects to a dot as one of those apps, so your own application can exchange messages with it.
 
@@ -653,7 +655,7 @@ python -m build
 ```
 
 Automated tests use temporary SQLite databases and fake callbacks. They do not connect to dots or production credentials.
-Install a built wheel with `python -m pip install dist/dots_bridge-0.7.7-py3-none-any.whl`. Publishing to PyPI is a separate step.
+Install a built wheel with `python -m pip install dist/dots_bridge-0.8.0-py3-none-any.whl`. Publishing to PyPI is a separate step.
 
 The bridge uses FastMCP and the MCP Python SDK for MCP/OAuth, and Starlette for the HTTP application.
 See the [Technical Reference](docs/reference.md) for ASGI integration and protocol sources.

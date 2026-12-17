@@ -36,6 +36,8 @@ class MessageContent(BaseModel):
 
 
 class MessageInput(MessageContent):
+    # Omission keeps the existing request fingerprint and single-final-reply contract.
+    reply_mode: Literal["inbox"] | None = Field(default=None, exclude_if=lambda v: v is None)
     text: str = Field(default="", max_length=16000)
     channel: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
     subscription_id: str | None = Field(default=None, min_length=1, max_length=128)

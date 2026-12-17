@@ -1,5 +1,7 @@
 # Dots 接入规划 · Orca 的 Pi 插件与 OpenAI 兼容图片接口
 
+> **PI-6 单收件箱**见 [PI-6 · Bridge Dot 单收件箱](pi-6-messages.md)。下文保留早期设计与当时的验收记录，当前已实现协议见[接口参考](reference.md)。
+
 **API-1、API-2、API-3 已从 0.7.3 起在 [VPS](../DEPLOYMENT.md#openai-connector) 启用并通过[验收](#api-acceptance)。通用 CLI 默认关闭图片开关。0.7.5 已上线末项校验、摘要保护和请求限额。独立 Pi 插件已完成 PI-0 本地核验，尚未接入真实消息。** 最终接入 Orca 的交付物是一个可安装、可停用的 Pi 扩展。Orca 桌面端、手机端、主机进程和 Pi 核心均保持原样。
 
 | 工作 | 入口与交付物 | 独立验收环境 |

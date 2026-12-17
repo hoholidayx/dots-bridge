@@ -375,6 +375,9 @@ class DotsBridge:
 
     async def submit(self, message: MessageInput) -> dict:
         await self.initialize()
+        inbox = message.reply_mode == "inbox"
+        if inbox and message.channel != self.settings.inbox_channel:
+            raise BridgeError("inbox_channel", "Use the configured inbox channel.", 422)
         try:
             canonical = json.dumps(
                 message.model_dump(exclude={"idempotency_key"}),
@@ -411,6 +414,17 @@ class DotsBridge:
         started = time.monotonic()
         now = time.time()
         request_id, event_id = "req_" + uuid4().hex, "evt_" + uuid4().hex
+        metadata = message.metadata
+        if inbox:
+            metadata = {
+                **metadata,
+                "pi_dots/inbox": True,
+                "delivery": (
+                    "Use reply(text, attachments) for each message. No IDs or final reply needed. "
+                    "If reply is unavailable, use send_to_app(kind='push', text=...) "
+                    "once per message. Omit request_id and idempotency_key."
+                ),
+            }
         event = {
             "eventId": event_id,
             "name": EVENT_NAME,
@@ -420,7 +434,7 @@ class DotsBridge:
                 "request_id": request_id,
                 "text": message.text,
                 "channel": message.channel,
-                "metadata": message.metadata,
+                "metadata": metadata,
             },
         }
         if message.artifact_ids:
@@ -440,7 +454,7 @@ class DotsBridge:
                 "subscription_id": matches[0]["id"],
                 "channel": message.channel,
                 "text": message.text,
-                "metadata": json.dumps(message.metadata, ensure_ascii=False, allow_nan=False),
+                "metadata": json.dumps(metadata, ensure_ascii=False, allow_nan=False),
                 "created_at": now,
                 "expires_at": now + self.settings.reply_timeout_seconds,
                 "next_attempt_at": now,
@@ -471,6 +485,17 @@ class DotsBridge:
     async def get_message(self, request_id: str) -> dict:
         await self.initialize()
         return public_message(await self.store.message(request_id))
+
+    async def reply(self, text: str, attachments: list[str] | None, *, send_key: str) -> dict:
+        """One standalone message, regardless of the number or age of application requests."""
+        return await self.send_to_app(
+            text,
+            kind="push",
+            channel=self.settings.inbox_channel,
+            idempotency_key=send_key,
+            metadata={"pi_dots/inbox": True},
+            artifact_ids=attachments,
+        )
 
     async def report_progress(self, request_id: str, text: str, *, idempotency_key: str) -> dict:
         """Persist a plain-text update without completing the application request."""

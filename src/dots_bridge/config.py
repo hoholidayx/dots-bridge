@@ -26,6 +26,9 @@ class Settings(BaseModel):
     redirect_uri: str | None = None
     client_id: str = "dots-bridge"
     owner_user_id: str = "owner"
+    inbox_channel: str = Field(
+        default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$"
+    )
     owner_key: str = Field(min_length=32, repr=False)
     api_key: str = Field(default="", pattern=r"^(?:.{32,})?$", repr=False)
     host_mcp_token_sha256: str | None = Field(
