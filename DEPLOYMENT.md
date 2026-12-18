@@ -73,6 +73,23 @@ flowchart TB
 
 ## 0.9.0 · PI-6 断代切换
 
+### Mac 下载 R2 附件测速
+
+2026-12-18，Mac 保持 TUN 开启。当前 Clash Verge 订阅前置 `DOMAIN-SUFFIX,r2.cloudflarestorage.com,DIRECT`。Pi 经 NAS HTTPS 向 Bridge 获取下载授权，随后由 Mac 直接向 R2 取图。仅修改 Mac 分流，VPS 和 NAS 配置不变。
+
+用 pi-dots 的 `downloadClient` 并行下载 Q8W 的三张合成 PNG，共 6,468,984 字节。每轮新建 Node 进程，从开始申请授权计时到最后一张收完。计时不含 Dot 处理、收件轮询、缩图或 Orca 展示。
+
+| Mac 实际出站 | 轮次 | 三图全部下完 |
+| --- | --- | ---: |
+| 默认代理节点 | 切换前单轮 | 46.840 秒 |
+| R2 直连 | 第 1 轮 | 6.914 秒 |
+| R2 直连 | 第 2 轮 | 13.073 秒 |
+| R2 直连 | 第 3 轮 | 7.167 秒 |
+
+直连三轮中位数 **7.167 秒**。切换前单次耗时约为该中位数的 **6.5 倍**。九次直连下载均返回 HTTP 200、字节数完整，Clash 均记录 `DomainSuffix → DIRECT`。各轮授权约 0.36 至 0.39 秒，差异主要在图片数据传输。样本量小，线路速度会波动。
+
+复测时沿用同一组有效合成附件，每轮重新申请授权并检查实际出站。附件过期后可用三张各约 2.16 MB 的合成图重建基线。记录整轮耗时、每件字节数和连接分流结果，签名链接只在内存中使用。
+
 ### 2026-12-18 · Pi 聊天与多图复测
 
 应用提交 [ef75557](https://github.com/hoholidayx/dots-bridge/commit/ef75557)，版本仍为 0.9.0。原生入口接受大小写不同及分号前带空格的 JSON 媒体类型。Pi 和 Bridge 对只含空白与 BOM 的消息统一判空，正常文字原样保留。此次安装还同步了 `4d5e25b` 的追踪线程关闭修复。
@@ -412,6 +429,7 @@ Bridge 在 webhook 路径上使用显式的 `webhook_proxy_url`，通过同一�
 | 订阅请求报 `challenge_failed` | 检查 Mihomo、经代理的 DNS 解析和回调主机的 HTTPS 可达性。 |
 | 提交报 `no_subscription` 或 `subscription_required` | 用 `list_subscriptions` 核对有效订阅和 channel。多条匹配时选择目标 `subscription_id`。 |
 | 投递已 `accepted`，回复仍 `pending` | 按 `request_id` 查 Dot 的执行记录和 `respond_sync` 调用。调用方超时后可继续查询原请求。 |
+| Mac 收图慢 | 在 Clash 连接中核对 R2 域名是否命中 `DIRECT`，分开检查授权、传输和缩图耗时。见[三图测速](#mac-下载-r2-附件测速)。 |
 | 附件下载失败 | 签名链接过期时重新获取下载授权。已确认 R2 原件丢失时，核对对象备份。 |
 
 ## 清理云端记录
