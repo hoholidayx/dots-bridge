@@ -16,6 +16,7 @@ from cryptography.fernet import Fernet
 
 from dots_bridge import AsyncBridgeClient, DotsBridge, ReceivedMessage, Settings, create_app
 from dots_bridge.app import MAX_REQUEST_BYTES
+from dots_bridge.errors import BridgeError
 from dots_bridge.mcp import PROTOCOL_VERSION
 
 BASE = "https://bridge.example"
@@ -749,3 +750,25 @@ async def test_rotated_refresh_replay_revokes_successor_and_cancels_delivery(
         assert message["error"] == "authorization_revoked"
         assert await bridge.process_next() is False
         assert not webhook.events
+
+
+async def test_json_media_type_case_and_whitespace_only_messages(tmp_path):
+    async with running_app(tmp_path) as (client, _, bridge, _):
+        for content_type in ("Application/JSON", "APPLICATION/JSON ; charset=utf-8"):
+            response = await client.post(
+                "/api/messages",
+                headers={**bearer(API_KEY), "Content-Type": content_type},
+                json={"text": "plain text"},
+            )
+            assert response.status_code == 409
+            assert response.json()["code"] == "no_subscription"
+        for blank in ("\ufeff", " \ufeff\n", "\x85"):
+            response = await client.post(
+                "/api/messages", headers=bearer(API_KEY), json={"text": blank}
+            )
+            assert response.status_code == 422
+            with pytest.raises(BridgeError) as caught:
+                await bridge.reply(blank, None, send_key="blank")
+            assert caught.value.code == "invalid_push"
+        await bridge.reply("\ufeff hello", None, send_key="visible")
+        assert (await bridge.list_received(channel="default"))[0]["text"] == "\ufeff hello"

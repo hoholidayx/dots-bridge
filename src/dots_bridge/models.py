@@ -27,7 +27,11 @@ class MessageContent(BaseModel):
 
     @model_validator(mode="after")
     def check_content(self):
-        if (self.text and not self.text.strip()) or (not self.text and not self.artifact_ids):
+        # JS also treats the BOM as whitespace. Preserve the actual message verbatim.
+        if self.text:
+            if not self.text.replace("\ufeff", "").strip():
+                raise ValueError("provide nonblank text or an attachment")
+        elif not self.artifact_ids:
             raise ValueError("provide nonblank text or an attachment")
         self.text.encode("utf-8")
         if len(set(self.artifact_ids)) != len(self.artifact_ids):

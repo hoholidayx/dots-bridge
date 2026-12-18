@@ -504,3 +504,7 @@ and compatibility with OpenAI's tool authentication metadata.
 - [FastMCP MCP 2.0 support](https://github.com/PrefectHQ/fastmcp/blob/main/dev-docs/v4-notes/protocol-2026.md)
 - [FastMCP Extensions](https://github.com/PrefectHQ/fastmcp/blob/main/fastmcp_slim/fastmcp/server/extensions.py)
 - [MCP SDK Events capability issue](https://github.com/modelcontextprotocol/python-sdk/issues/3640)
+
+### 原生文字兼容性
+
+私网 /api 的 JSON 请求接受大小写不同的 application/json 和 charset 参数。正文按原文保存，判空时将 U+FEFF 和 Unicode 空白视为空白。纯空白输入返回 422；带实际文字的换行、前后空格和 BOM 均原样保留。纯附件消息仍使用空字符串。客户端读取历史时需要兼容旧版本已接收的不可见字符，避免阻塞后续消息。

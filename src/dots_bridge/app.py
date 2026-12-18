@@ -188,7 +188,8 @@ def create_app(
         return JSONResponse(result, status_code=202)
 
     async def parse_json(request: Request):
-        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        media_type = request.headers.get("content-type", "").partition(";")[0]
+        if media_type.strip().lower() != "application/json":
             raise BridgeError("invalid_content_type", "Expected application/json.", 415)
         try:
             return json.loads(await request.body(), parse_constant=lambda value: _invalid_json())
