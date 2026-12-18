@@ -73,6 +73,14 @@ flowchart TB
 
 ## 0.9.0 · PI-6 断代切换
 
+### 2026-12-18 · Pi 聊天与多图复测
+
+应用提交 [ef75557](https://github.com/hoholidayx/dots-bridge/commit/ef75557)，版本仍为 0.9.0。原生入口接受大小写不同及分号前带空格的 JSON 媒体类型。Pi 和 Bridge 对只含空白与 BOM 的消息统一判空，正常文字原样保留。此次安装还同步了 `4d5e25b` 的追踪线程关闭修复。
+
+部署前在途请求为零。通过 `runtime/bin/uv` 将本地构建的 wheel 离线安装至 `runtime/venv`，不更新依赖。执行 `runtime/service restart` 和 `runtime/openai-service restart`。重新登录后核对两个 PID、8765 和 8766 监听及健康检查。NAS HTTPS 健康检查通过，模型和订阅查询在无凭据、虚构 Bearer 两种情况下均返回 200。混合大小写 JSON 空正文返回 422。无配置、订阅、数据库结构、代理或日志轮转变更。
+
+「Pi Dots 验收」冷启动后发送含示例路径的文字，Bridge 接收一次，真实 Dot 回信。MCP `reply` 用同一组三张合成图复测，Pi 序号 53 已落盘、ACK 并显示。桌面与 iPhone 均显示三图，可点开第二张。多图并行传输和续租在 pi-dots 实现，详见[验收记录](https://github.com/hoholidayx/pi-dots/blob/main/docs/roadmap.md#2026-12-18-多图和普通聊天)。
+
 **本版使用 schema 8。** 旧库启动时返回 `storage_version`，不会自动清空。部署前先核对是否已获准清空共用数据。下列清空流程仅适用于本次明确要求全量重置的切换，后续正常升级、重启均不执行。
 
 1. 暂停绑定 Bot 的 Pi 进程，核对无在途同步请求，依次停止 OpenAI Connector 和 Bridge。记录订阅和连接配置的数量，保留 OAuth、订阅和密钥校验记录。
