@@ -1,24 +1,24 @@
-# Codex Dot 本机 App Server 方案
+# Codex Dot 本机前端与 App Server 方案
 
 2026-12-20 · 个人客户端研究方案 · 尚未实现或部署
 
-**将 Orca 作为个人自用的 Codex Dot 前端。** 用户在 Orca 中选择自己的房间、发送消息、查看实时回复和主动推送，需要时才向前翻页或打开附件。个人编译的 Codex 负责会话通信，Orca 负责交互和展示。两者之间的本机 App Server 只传递当前视图需要的结构化数据，保留原始 Markdown、消息身份、引用关系和附件顺序。
+**将 Orca 作为个人自用的 Codex Dot 前端。** 用户在 Orca 中选择自己的房间、发送消息、查看实时回复和主动推送，需要时才向前翻页或打开附件。个人编译的 Codex 负责会话通信，Orca 负责交互和展示。本机展示接口 只传递当前视图需要的结构化数据，保留原始 Markdown、消息身份、引用关系和附件顺序。
 
-## 两条备选路线
+## 首选方案与备选路线
 
-**尚未选型。** 两条路线共用 Codex 的房间通信和消息合并逻辑，区别在于谁启动进程、谁把房间消息转换为 Orca 能显示的内容。
+**首选路线 A。** 保留官方 Dot Client 通信层和 Dot Room 房间状态层，只扩展前端。先让现有 TUI 并行输出结构化视图，再由 pi-dots 接管交互。路线 B 仅在需要 Orca 原生 Chat 时评估。两条路线都不依赖替换 ChatGPT 内置程序。
 
 | 选择依据 | A · pi-dots 扩展 | B · Orca 原生 Chat |
 | --- | --- | --- |
 | 进程与协议 | pi-dots 启动专属进程，消费自定义 `dot/*` 事件 | Orca 启动自编译 CLI，使用标准 Codex App Server 协议 |
 | 消息表达 | 直接保留房间消息、引用和主动推送 | 需把独立消息映射到线程、轮次和消息项 |
 | 对现有 Codex 的影响 | 保留 Orca 原有 Codex 启动设置 | Command 按 Agent 生效，可能影响其他 Codex 会话 |
-| 决策前需验证 | Pi 展示、落盘和模型上下文隔离 | 非轮次消息展示、模型切换、账号目录及普通 Codex 兼容性 |
+| 待验证 | Pi 展示、落盘和模型上下文隔离 | 非轮次消息展示、模型切换、账号目录及普通 Codex 兼容性 |
 
 ## 使用范围
 
 - 一台 Mac、一个已登录账号、一个用户控制的客户端。修改版仅本机自用，不分发、不收费、不代其他人调用。首版同时只打开一个明确选定的房间。
-- 通过本机子进程的标准输入输出交换 JSON-RPC。关闭视图后释放 Dot 订阅，由启动方管理进程生命周期。不开 HTTP 端口，不部署到 VPS，不接入 NAS、Tailscale 或通用 OpenAI API。
+- TUI 镜像使用独立本机管道，断开只停止输出，原房间由 TUI 管理。独立前端通过子进程标准输入输出交换 JSON-RPC，关闭视图后释放专属订阅，由启动方管理进程生命周期。不开 HTTP 端口，不部署到 VPS，不接入 NAS、Tailscale 或通用 OpenAI API。
 - 这是独立实验。现有 [pi-dots 直连方案](orca-pi-integration.md)继续使用 Bridge。新增本机子进程只属于实验客户端，需显式选择。Orca 和 Pi 核心保持不变。
 - 沿用 Codex 的登录、房间成员校验、传输、分页、订阅和附件权限检查。改动集中在消息合并后的展示接口，凭据由 Codex 管理，Pi 和 Orca 只接收展示所需的数据。
 - 首屏和当前视图内的实时更新可以随打开操作自动完成。历史页由用户上翻触发，附件按需预览。关闭视图即停止接收，不做全历史遍历、批量下载、无人值守归档或自动代答。
@@ -49,6 +49,22 @@
 
 该测试只验证了两个原版进程的本机隔离。未使用真实账号，未测试修改版、跨版本升级、凭据刷新或同一 Dot 房间的多端订阅。
 
+### 自编译与 ChatGPT 内置 CLI 的替换评估
+
+**可独立编译，优先并行安装。** [对应版本构建说明](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/docs/install.md)列出了 Rust 工具链和 `cargo build` 流程。先固定 `rust-v0.179.0-alpha.5.1`，在 `codex-rs` 构建未修改的基线，验证 CLI、TUI 和 App Server 后再扩展输出。本机为 arm64，检查时 PATH 和默认 Cargo 目录均未找到 cargo。尚未构建或试切桌面端。
+
+2026-12-20 只读核对 ChatGPT `26.1215.41732`。包内 `Contents/Resources/codex-cli/codex-package.json` 标明 `aarch64-apple-darwin`，入口 `bin/codex` 转到 `CodexCLI.app/Contents/MacOS/codex`。进程树显示 ChatGPT 直接启动了 `exec-server`，Spot 启动了 `app-server --listen stdio://`，两者当时均使用内置文件。
+
+| 范围 | 结论与验证边界 |
+| --- | --- |
+| 终端或 pi-dots | 可用绝对路径选择个人版，单独设置子进程的 `CODEX_HOME`。改变 shell 的 PATH 不能证明桌面应用也已切换 |
+| 桌面端的部分启动路径 | 随包 `Contents/Resources/app.asar` 的本地启动逻辑先检查 `hostConfig.codex_cli_command`，也会读取 `CODEX_CLI_PATH`，可解析外部文件路径并优先于内置候选。属于该版本静态观察。尚未验证实际启动时变量能否传入、是否覆盖主应用和 Spot，或是否有稳定的公开配置入口 |
+| 覆盖安装包中的文件 | 不采用。主应用和内置 CLI 均由 OpenAI 签名，主应用 `codesign --verify` 当前通过。`Contents/_CodeSignature/CodeResources` 同时列出入口脚本和实际二进制。换成不同内容会破坏[原签名的资源完整性](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)，应用升级也可能覆盖改动 |
+
+即使切换成功，桌面端仍调用自己的服务协议。仅在 TUI 增加输出不会让 `exec-server` 或 `app-server` 自动提供 Dot 事件，也不会让 ChatGPT 界面自动消费 `dot/*`。
+
+**可选验证，独立于路线 A。** 在独立 macOS 测试账号中记录原版进程树和启动参数，再仅对一次冷启动设置 `CODEX_CLI_PATH` 指向未修改的自编译基线。逐个核对主应用、Spot 及其子进程实际可执行文件、服务模式和数据目录。分别检查启动、普通会话恢复、工具审批、辅助程序和退出。未变化的进程单独记录。退出测试实例，去掉变量冷启动，确认恢复内置路径。保留原应用签名和日常账号配置。
+
 ### 路线 A 的隔离方案
 
 建议在 `/Volumes/WorkSSD/projects/my-services/` 下分开存放源码、二进制和运行数据。以下为规划路径，尚未创建。
@@ -62,13 +78,13 @@
 
 1. **配置与数据。** 不改 shell、系统环境或 Orca 全局 Provider。启动时核对实际解析的目录，避免 `sqlite_home`、`log_dir`、环境变量或软链接把文件指回官方目录。已有的 `~/.codex_dots/` 存放个人资料，保留原用途。
 2. **登录。** 实验实例在自己的目录使用独立凭据存储，按适用的受支持流程单独登录。不复制或链接官方 `auth.json`，不把令牌交给扩展。目录隔离无法保证同一账号的云端登录状态、额度或已读位置互相独立。
-3. **进程。** pi-dots 持有专属子进程和一对 stdio 管道，按视图生命周期启停。避免连接默认 daemon 或占用固定端口。关闭时先取消本视图订阅，再关闭管道并等待子进程退出。超时只处理已核实归属的子进程，禁止按进程名批量停止 Codex。交互式 CLI 调试可用 `--no-daemon`，本机 App Server 使用独立 stdio。
+3. **独立前端进程。** pi-dots 持有专属子进程和一对 stdio 管道，按视图生命周期启停。避免连接默认 daemon 或占用固定端口。关闭时先取消本视图订阅，再关闭管道并等待子进程退出。超时只处理已核实归属的子进程，禁止按进程名批量停止 Codex。交互式 CLI 调试可用 `--no-daemon`，本机 App Server 使用独立 stdio。
 4. **升级与回退。** 官方版和个人版独立升级。个人版升级前用临时目录验证配置、数据库初始化和协议兼容性。启动时若发现程序版本、数据目录或能力不符，停止实验入口。回退使用匹配的程序和数据目录，避免旧程序打开已升级的数据库。
 
-## 路线 A · pi-dots 扩展与自定义协议
+## 路线 A · 官方 Dot 客户端与 pi-dots 前端（首选）
 
 ```text
-本机 Orca 单聊
+A2 独立前端 · 本机 Orca 单聊
     ↕ Pi 扩展，显式选择原生 Dot 视图
     ↕ stdio，JSON-RPC 2.0
 个人编译的 Codex 客户端
@@ -77,24 +93,39 @@
     └─ 数据来源（首期模拟，真实连接沿用 Codex 原生实现）
 ```
 
-从对应版本的开源 Codex 建立个人分支。在房间消息合并完成、生成终端展示单元之前增加可测试的输出接口。原版 TUI 将这份状态渲染为终端行，Orca 前端通过本机事件接收同一份状态。两个前端共用消息处理逻辑，避免另写登录、重试和实时同步协议。
+从对应版本的开源 Codex 建立个人分支。复用 TUI 内部的 Dot Client 通信层和 Dot Room 状态层，在组装展示单元后、终端排版前增加输出接口。这两层属于内部实现，尚无独立公开的 Dot SDK。原版 TUI 将这份状态渲染为终端行，Orca 前端通过本机事件接收同一份状态。两个前端共用消息处理逻辑，避免另写登录、重试和实时同步协议。
 
 | 源码位置 | 复用内容 |
 | --- | --- |
 | [transport.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/dot/transport.rs) | 房间成员、消息、分页、发送确认和引用结构 |
 | [live.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/dot/live.rs) | 实时通知、重连位置、部分消息与状态更新 |
-| [history.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/history.rs) 与 [sync.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/sync.rs) | 合并历史与实时事件，在生成展示单元前输出确认后的变更 |
+| [history.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/history.rs) 与 [sync.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/sync.rs) | 合并历史与实时事件，由房间状态层处理版本和删除 |
 | [irc.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/dot/irc.rs) 与 [upload.rs](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/dot/upload.rs) | 对照渲染结果、附件顺序和预览行为 |
+
+### A1 · 先做 TUI 只读镜像
+
+- 保留原有登录校验、房间订阅、重连和附件传输。TUI 照常接收用户操作，显式启用镜像后通过额外继承的管道输出 JSON 通知，避免 ANSI 混入。镜像不发命令、不推进已读。消费者过慢时合并积压变更，恢复后重新发当前快照，不阻塞终端。
+- 在 [paint_dot_messages](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/history.rs#L284-L363) 的 `visible` 构建后、`prior_len` 前读取 [DotMessageCell](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/dot/irc.rs#L127-L138)。这里已有结构化消息、引用和回执。[回复面板](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/replies.rs#L409-L438)有独立组装路径，另行验证。
+- 快照覆盖当前房间已加载的展示列表，可能大于屏幕实际可见范围。切换、离开或退出登录时清空旧视图。用 `view_id` 和递增的 `revision` 标识变化，重绘不重复推送，翻页不触发新消息提醒。条目离开列表不能推断为远端删除，仅在确认删除后输出删除事件。
+- 首期只输出已确认消息。列表包含本地待发回显，后续如需展示，用发送请求 ID 将回显替换为正式消息。沿用[官方发送确认](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/sending.rs#L299-L346)，避免实时推送和发送响应各显示一次。只投影展示字段，排除本地临时路径、签名地址和凭据。连接和输入状态从原生状态事件单独获取。
+- 离线对照原版和扩展版，覆盖重复重绘、发送响应与推送两种先后顺序、图片加载、旧页删除、切换房间及管道断开。要求终端行为一致，无额外网络请求，无重复提醒。
+
+### A2 · 再接入独立前端
+
+提取共享的视图构建函数，保留官方事件循环中处理订阅、定时同步和发送确认的逻辑，将 Pi 的显式操作接到原有打开、发送、翻页和关闭入口。只有此阶段使用双向 stdio。仅增加 A1 输出无法脱离 TUI 独立交互。
+
+[终端绘制入口](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app.rs#L1684-L1689)会触发[附件预览](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/images.rs#L89-L116)和[已读判断](https://github.com/openai/codex/blob/rust-v0.179.0-alpha.5.1/codex-rs/tui/src/app/dots/sync.rs#L339-L398)。新前端需提供实际焦点、遮挡、末条可见性和附件可见范围。Pi 无法提供可靠信号时，暂停自动已读，附件由用户点开。用前后台切换和滚动测试验证。
 
 ### 本机协议草案
 
-以下为自定义方法。每行一个 JSON 对象，标准输出只承载协议。诊断信息写入标准错误，省略正文、令牌、下载地址和原始网络报文。默认只在内存中维护当前视图。
+以下为 A2 自定义方法。A1 只复用通知格式。每行一个 JSON 对象，A2 标准输出只承载协议。诊断信息写入标准错误，省略正文、令牌、下载地址和原始网络报文。默认只在内存中维护当前视图。
 
 | 方法 | 方向 | 首期行为 |
 | --- | --- | --- |
 | `initialize` | 请求 | 协商版本及能力，返回模拟模式、可读范围和是否允许发送 |
 | `dot/open` | 请求 | 选定房间，返回本次视图的 `view_id`、首屏消息与向前翻页位置 |
 | `dot/history` | 请求 | 用户主动翻页，补充旧消息，不触发新消息通知 |
+| `dot/snapshot` | 通知 | 首次镜像或重新同步时替换当前视图，携带视图标识、修订号与有序消息 |
 | `dot/message` | 通知 | 发送确认后的新增、更新或删除，携带视图标识和消息 ID |
 | `dot/state` | 通知 | 传递连接、输入、工作和已读状态，与正文分开 |
 | `dot/send` | 请求 | 仅模拟发送。响应表示发送确认，后续 Dot 消息独立到达 |
@@ -108,6 +139,7 @@
   "method": "dot/message",
   "params": {
     "view_id": "view-1",
+    "revision": 2,
     "room_id": "room-demo",
     "op": "upsert",
     "message": {
@@ -176,7 +208,7 @@ codex-dot app-server
 3. 核对当前房间关闭后订阅确实停止，切回普通模型不会把 Dot 内容带入编程上下文。桌面端和手机端的展示、同步范围及持久化分别验收，首期个人本机范围内不默认启用跨设备同步。
 4. 退出实验会话，恢复原 Command、参数、环境及账号选择。新开普通 Codex 会话验证实际程序路径、模型列表与恢复能力。实验线程留在隔离环境，不交给官方版自动恢复。
 
-若两条路线均能通过共同验收，再依据原生界面体验、房间消息保真度、普通 Codex 受影响范围和后续版本维护成本决定。当前不切换任何默认入口。
+优先实现路线 A。路线 B 的试验不阻塞 A，当前不切换任何默认入口。
 
 ## 与现有 Bridge 的关系
 
@@ -213,8 +245,8 @@ codex-dot app-server
 
 | 阶段 | 验收条件 |
 | --- | --- |
-| 1 · 离线消息投影 | 用合成数据验证原始 Markdown、同文不同 ID、相同事件重放、编辑、删除、引用、纯图及混排。输出不依赖终端宽度 |
-| 2 · 本机协议与 Orca 展示 | 模拟首屏与推送交错、断线缺口、跨房间迟到、发送确认丢失。验证不主动遍历历史、不批量下载、关闭后停止收取。原有 Bridge 路径零额外投递、零额外 ACK |
+| 1 · A1 离线镜像 | 用合成数据验证原始 Markdown、同文不同 ID、相同事件重放、编辑、删除、引用、纯图及混排。输出不依赖终端宽度 |
+| 2 · A2 本机协议与 Orca 展示 | 模拟首屏与推送交错、断线缺口、跨房间迟到、发送确认丢失。验证不主动遍历历史、不批量下载、关闭后停止收取。原有 Bridge 路径零额外投递、零额外 ACK |
 | 3 · 展示边界验证 | 用合成标记核对 Orca 会话记录、Pi 上下文和诊断日志。若展示操作会把原文长期存入会话、同步到其他设备或交给其他模型，先调整展示方式或重新评估，不能沿用仅本机展示的风险判断 |
 | 4 · 个人交互验证 | 核对实际账号、登录方式和 Dot 房间的适用授权。范围明确后，由本人打开单个房间，验证首屏、收发、按需翻页和单个附件预览。未确认部分继续使用模拟数据 |
 | 5 · 多客户端共存 | 按下表验证本机隔离和同账号多端行为。缺少实测的能力标为待验证 |
