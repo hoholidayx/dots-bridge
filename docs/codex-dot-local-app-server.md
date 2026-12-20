@@ -4,10 +4,21 @@
 
 **将 Orca 作为个人自用的 Codex Dot 前端。** 用户在 Orca 中选择自己的房间、发送消息、查看实时回复和主动推送，需要时才向前翻页或打开附件。个人编译的 Codex 负责会话通信，Orca 负责交互和展示。两者之间的本机 App Server 只传递当前视图需要的结构化数据，保留原始 Markdown、消息身份、引用关系和附件顺序。
 
+## 两条备选路线
+
+**尚未选型。** 两条路线共用 Codex 的房间通信和消息合并逻辑，区别在于谁启动进程、谁把房间消息转换为 Orca 能显示的内容。
+
+| 选择依据 | A · pi-dots 扩展 | B · Orca 原生 Chat |
+| --- | --- | --- |
+| 进程与协议 | pi-dots 启动专属进程，消费自定义 `dot/*` 事件 | Orca 启动自编译 CLI，使用标准 Codex App Server 协议 |
+| 消息表达 | 直接保留房间消息、引用和主动推送 | 需把独立消息映射到线程、轮次和消息项 |
+| 对现有 Codex 的影响 | 保留 Orca 原有 Codex 启动设置 | Command 按 Agent 生效，可能影响其他 Codex 会话 |
+| 决策前需验证 | Pi 展示、落盘和模型上下文隔离 | 非轮次消息展示、模型切换、账号目录及普通 Codex 兼容性 |
+
 ## 使用范围
 
 - 一台 Mac、一个已登录账号、一个用户控制的客户端。修改版仅本机自用，不分发、不收费、不代其他人调用。首版同时只打开一个明确选定的房间。
-- 借用 Codex App Server 的进程通信方式。由本机 Pi 扩展按需启动子进程，通过标准输入输出交换 JSON-RPC。关闭视图后释放订阅并退出。不开 HTTP 端口，不部署到 VPS，不接入 NAS、Tailscale 或通用 OpenAI API。
+- 通过本机子进程的标准输入输出交换 JSON-RPC。关闭视图后释放 Dot 订阅，由启动方管理进程生命周期。不开 HTTP 端口，不部署到 VPS，不接入 NAS、Tailscale 或通用 OpenAI API。
 - 这是独立实验。现有 [pi-dots 直连方案](orca-pi-integration.md)继续使用 Bridge。新增本机子进程只属于实验客户端，需显式选择。Orca 和 Pi 核心保持不变。
 - 沿用 Codex 的登录、房间成员校验、传输、分页、订阅和附件权限检查。改动集中在消息合并后的展示接口，凭据由 Codex 管理，Pi 和 Orca 只接收展示所需的数据。
 - 首屏和当前视图内的实时更新可以随打开操作自动完成。历史页由用户上翻触发，附件按需预览。关闭视图即停止接收，不做全历史遍历、批量下载、无人值守归档或自动代答。
@@ -38,7 +49,7 @@
 
 该测试只验证了两个原版进程的本机隔离。未使用真实账号，未测试修改版、跨版本升级、凭据刷新或同一 Dot 房间的多端订阅。
 
-### 个人编译版的隔离方案
+### 路线 A 的隔离方案
 
 建议在 `/Volumes/WorkSSD/projects/my-services/` 下分开存放源码、二进制和运行数据。以下为规划路径，尚未创建。
 
@@ -54,7 +65,7 @@
 3. **进程。** pi-dots 持有专属子进程和一对 stdio 管道，按视图生命周期启停。避免连接默认 daemon 或占用固定端口。关闭时先取消本视图订阅，再关闭管道并等待子进程退出。超时只处理已核实归属的子进程，禁止按进程名批量停止 Codex。交互式 CLI 调试可用 `--no-daemon`，本机 App Server 使用独立 stdio。
 4. **升级与回退。** 官方版和个人版独立升级。个人版升级前用临时目录验证配置、数据库初始化和协议兼容性。启动时若发现程序版本、数据目录或能力不符，停止实验入口。回退使用匹配的程序和数据目录，避免旧程序打开已升级的数据库。
 
-## 数据路径
+## 路线 A · pi-dots 扩展与自定义协议
 
 ```text
 本机 Orca 单聊
@@ -124,11 +135,54 @@
 5. **附件。** 首期仅展示描述。后续在权限明确时按需预览，按原顺序保留图文混排和纯图消息。原生文件 ID 与 Bridge 的 `artifact_id` 分开处理，不自动转存 R2。无法显示的附件保留占位。
 6. **会话。** 仅当前选定的 Orca 单聊接收该视图事件。推送、翻页和重放只更新界面，不触发模型调用或自动外发。已读沿用原生可见性判断，收到事件或将内容交给 Pi 不等于用户已看到。若无法确认末条消息可见，不主动推进已读位置。
 
+## 路线 B · Orca 原生 Chat 与标准 Codex 协议
+
+让 Orca 的 Codex Provider 直接启动个人编译版。此路径不经过 Pi，不要求 Orca 识别 `dot/*`。房间身份、消息去重、引用关系和发送确认仍按上文的同步规则处理。
+
+```text
+Orca 原生 Chat
+    ↕ 标准 Codex App Server 协议（stdio）
+codex-dot app-server
+    ├─ 普通编程会话 → 保留上游 Codex 行为
+    └─ 显式选择的 Dot 会话 → 房间消息适配 → 原生 Dot 通信
+```
+
+### 已核对的 Orca 行为
+
+2026-12-20 对照本机安装的 `1.4.315` 和上游 [v1.4.316](https://github.com/stablyai/orca/releases/tag/v1.4.316) 启动源码。已核对命令解析与参数处理，尚未替换实际 CLI 或验证 Dot 在原生 Chat 中的显示效果。
+
+- **指定程序。** 在 Settings → Agents → Codex → Command 填写可执行文件的绝对路径，例如 `/Volumes/WorkSSD/projects/my-services/runtime/codex-dot/bin/codex-dot`。Orca 会追加 `app-server`，命令栏无需重复填写。[设置入口](https://github.com/stablyai/orca/blob/v1.4.316/src/renderer/src/components/settings/agents/launch/AgentCatalogRow.tsx#L332-L342) · [启动参数](https://github.com/stablyai/orca/blob/v1.4.316/src/main/codex/structured/launch/codex-structured-launch-resolution.ts#L268-L280)
+- **连接方式。** 自定义命令不进入共享 App Server 池，原生 Chat 会过滤 `--remote` 和 `--remote-auth-token-env`。该入口支持启动兼容程序，未发现直接填写已有服务器地址或单独注册 Dot Provider 的设置。[进程选择](https://github.com/stablyai/orca/blob/v1.4.316/src/main/codex/structured/acquisition/codex-structured-connection-opener.ts#L116-L135) · [参数过滤](https://github.com/stablyai/orca/blob/v1.4.316/src/main/codex/structured/launch/codex-structured-launch-args.ts#L17-L31)
+- **目录隔离。** Orca 优先使用账号绑定的目录，其次才是环境变量 `CODEX_HOME` 和系统默认目录。独立进程仍可能打开官方数据库。历史来源设置 `codexSessionSourceHome` 只影响历史发现。先在隔离测试配置中核对有效目录、账号和实际打开的文件，不能直接套用路线 A 的环境变量方案。[账号目录选择](https://github.com/stablyai/orca/blob/v1.4.316/src/main/codex/structured/launch/codex-structured-launch-resolution.ts#L177-L189) · [设置作用域](https://github.com/stablyai/orca/blob/v1.4.316/src/shared/settings/global-settings-types.ts#L377-L388)
+
+### 协议映射设想
+
+下表是待验证的适配设计。仅开启 `tui_dots` 不会给标准 App Server 增加 Dot 房间功能。
+
+| 标准交互 | 拟议行为与边界 |
+| --- | --- |
+| `initialize`、`model/list` | 保留正常握手及原模型列表，试验增加一个 Dot 选项。核对 Orca 能否发现、选择和保存该选项 |
+| `thread/start`、`thread/resume` | 新建 Dot 专用线程，显式绑定账号与房间。恢复时校验绑定。禁止把既有编程线程的历史转发给 Dot |
+| `turn/start` | 仅提交可确认来源的本轮用户原文和选定附件。无法区分用户输入、系统注入和工具结果时拒绝发送 |
+| `item/started`、`item/agentMessage/delta`、`item/completed` | 仅将归属明确的回复映射为消息项。完整正文一次交付，后续编辑按消息 ID 核对，避免把整条消息反复追加 |
+| `turn/completed`、`turn/interrupt` | 分开验证发送确认、回复完成和本地停止等待。不能将发送成功当成 Dot 任务完成，也不能宣称停止等待已取消远端任务 |
+
+**关键难点是没有活跃轮次时的消息。** 用模拟房间分别发送主动推送、连续两条回复、延迟到达的图片和无引用消息。检查 Orca 能否独立展示并在恢复后保留正确顺序。如果只能挂在最近一轮下，记录该能力缺口，不能伪造用户输入、猜测回复归属或让轮次永久处于执行中。
+
+### 试验和回退
+
+1. 记录原 Command、参数、环境覆盖及账号选择。在隔离的 Orca 测试环境使用模拟房间。仅更改测试环境的 Codex 启动命令，保留系统 PATH 和 ChatGPT 安装包。
+2. 并行打开普通编程会话与 Dot 会话。验证模型发现、新建、恢复、工具审批、取消及关闭，检查两边的消息、账号和数据目录。若模型切换无法安全隔离上下文，只允许新开专用会话。
+3. 核对当前房间关闭后订阅确实停止，切回普通模型不会把 Dot 内容带入编程上下文。桌面端和手机端的展示、同步范围及持久化分别验收，首期个人本机范围内不默认启用跨设备同步。
+4. 退出实验会话，恢复原 Command、参数、环境及账号选择。新开普通 Codex 会话验证实际程序路径、模型列表与恢复能力。实验线程留在隔离环境，不交给官方版自动恢复。
+
+若两条路线均能通过共同验收，再依据原生界面体验、房间消息保真度、普通 Codex 受影响范围和后续版本维护成本决定。当前不切换任何默认入口。
+
 ## 与现有 Bridge 的关系
 
 [PI-6 单收件箱](pi-6-messages.md)继续处理通过 Bridge 投递的异步消息和主动推送。Dot 原生房间使用独立的消息 ID 和同步位置。没有证据表明两条路径能逐条匹配，不能跨源按文本去重，也不把原生房间的已读位置写入 Bridge ACK。
 
-同一次用户提交只走明确选择的一条路径。原生视图断开时显示连接状态，不自动向 Bridge 补发。停用实验只需关闭子进程、恢复原有 Pi 路由，无需迁移数据库、切换生产服务或更改 Dot 工具。
+同一次用户提交只走明确选择的一条路径。原生视图断开时显示连接状态，不自动向 Bridge 补发。停用路线 A 时关闭专属进程并恢复原有 Pi 路由，停用路线 B 时恢复 Orca 的 Codex 启动设置。两者均无需迁移 Bridge 数据库、切换生产服务或更改 Dot 工具。
 
 ## 合规风险评估
 
