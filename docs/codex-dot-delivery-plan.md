@@ -2,7 +2,7 @@
 
 2026-12-21 · [架构和协议](codex-dot-local-app-server.md) · 仅覆盖路线 A
 
-**当前进度**　已完成 N0 原版对照、N1a 离线握手和 [N1b 模拟目录验收](#n1b-无终端登录核对与-dot-列表)。独立进程可以核对账号并列出 Dot，尚未接入真实房间。下一段 N2a 为只读房间。
+**当前进度**　N0 至 [N2a 只读房间](#n2a-首屏推送与按需翻页)已完成本机验收。独立进程可核对账号、列目录、打开房间、接收实时消息和主动翻页。独立客户端仅使用模拟账号和房间，下一段为 N2b 断线恢复、视图切换与已读。
 
 ## 怎样分批交付
 
@@ -29,11 +29,11 @@
 | 位置 | 用途 |
 | --- | --- |
 | `/Volumes/WorkSSD/projects/codex/codex` 的 `codex-dot` 分支 | N1–N3。Rust 位置下文相对 `codex-rs/tui/`。复用 `src/dot/` 和 `src/app/dots/`，用独立二进制承载本机协议 |
-| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。已安装 `bin/dot-native`，N1 两段验收均使用临时 Home |
+| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。独立程序为 `bin/dot-native`，模拟验收使用临时 Home |
 | `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` | N4。独立 TypeScript 入口及测试。启动参数、模拟子进程和样例都放在适配器一侧 |
 | Pi 调度插件，仓库位置待定 | N5。先用独立测试模块验收输入、结果和调度契约。正式接入时只有调度器写主历史，不改 Pi 或 Orca 核心 |
 
-Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME` 和运行缓存改到临时目录，保留 WorkSSD 的工具链和编译缓存。以下命令核对构建，N1 隔离测试步骤见 Codex 仓库的 `docs/dot-native.md`。
+Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME`、运行缓存和 `TMPDIR` 改到本轮临时目录，保留 WorkSSD 的工具链和编译缓存。以下命令核对构建，隔离测试步骤见 Codex 仓库的 `docs/dot-native.md`。
 
 ```sh
 cd /Volumes/WorkSSD/projects/codex/codex
@@ -84,6 +84,13 @@ cargo build --locked -p codex-cli --bin codex
 **前置**　N1b。**交付**　`dot/open`、`dot/snapshot`、`dot/history`、`dot/message`、`dot/close` 和可独立回放的房间样例。复用 `Client::snapshot`、`Subscription` 及 `Room` 的合并和成员判断。区分首屏、历史、恢复与实时事件。
 
 **验收**　分别按 `primary` 和指定 Dot 打开。模拟首屏包含 m1、m2，首屏返回前推送 m2、m3，随后重放 m3。最终视图按顺序只有 m1、m2、m3，保留同文不同 ID，第三方和本地待发回显均不可见。主动上翻一次才取旧页，补页不产生新消息提醒。关闭后旧视图不再输出。发信、已读上报和附件下载均为 0。
+
+**复现**　在 Codex 仓库 `codex-rs` 的隔离环境运行 `just test -p codex-tui --locked -E 'test(dot_native_room::)'`。回放入口为 `tests/suite/dot_native_room.rs`，合成数据为 `tests/fixtures/dot-native/n2a.json`。测试服务在同一回环端口提供 HTTP 和 WebSocket。主 Dot 与指定共享 Dot 分别回放上述流程，另外两条用例验证以下时序。
+
+- 推送 m3 缺少 `updated_at`，首轮核对仍只返回 m1、m2。没有后续推送时，下一次核对补齐 m3，只产生一次版本为 2 的恢复快照。再等待 6 秒，没有多余读取或提醒。
+- 翻页期间断开 WebSocket，将翻页响应延迟 6 秒。只申请一次连接地址、建立一次连接。翻页响应后收到 `-32023` 关闭通知，旧视图返回 `-32021`。
+
+**当前边界**　显式传入 `--read-only`，保留默认离线模式和 `--directory`。同一进程仅允许一个活动视图，切换前先关闭。普通首屏与补页返回合并视图。完整实时新增走 `dot/message`。复用官方待确认记录，对可识别但未取到的新消息间隔 5 秒核对最新页，期限 180 秒，补齐后通过 `dot/snapshot` 更新。断线结束只读订阅，N2b 再验自动恢复与跨页缺口。
 
 ### N2b 断线恢复、视图切换与已读
 
@@ -196,5 +203,6 @@ cargo build --locked -p codex-cli --bin codex
 | N0 | 未修改的 Codex | 已完成对照 | [原版记录](#n0-原版对照) |
 | N1a | 独立入口与握手 | 本地离线通过。握手 v1、`offline`、空能力，发送返回 `-32601`，EOF 退出 0 | Codex `8276ca4` 的 `docs/dot-native.md` 和 `scripts/dot_native_compare.py`。进程测试 2/2，含该两项的 Dot 回归 86/86。重新链接的 CLI 与基线在模拟服务下的行为和请求计数一致 |
 | N1b | 内嵌 App Server、登录核对与 `dot/list` | 模拟通过。主 Dot 与共享 Dot 分页返回，错误时无部分目录。无房间读写、订阅或编程轮次 | Codex `ac7667c` 的 `docs/dot-native.md`。修复失败重握手后 Native 8 项与既有 Dot 84 项共 92/92 通过。修复前完整 TUI 复跑 7257 项通过、10 项跳过。未测真实账号 |
+| N2a | 首屏、推送、翻页与关闭 | 主 Dot、共享 Dot 正常回放均只通知 m3 一次。延迟可见时补齐 m3，慢翻页中断线无额外连接。发信、已读与附件下载均为 0 | Codex `acbdfd0` 的 `docs/dot-native.md`。回放 4/4，含回放的 Dot 专项 96/96。完整 TUI 7262 通过、10 跳过。PTY 首次并行运行时插件查询次数不同，单独复跑全部匹配。未测真实房间 |
 
 后续按编号追加。每条证据包含运行环境与版本、输入样例、复现命令、预期与实际计数、未通过或未验证项、停用后状态。真实房间的证据单独标明测试端，避免把原版 TUI 结果计给 Native 或 Pi。
