@@ -2,7 +2,7 @@
 
 2026-12-21 · [架构和协议](codex-dot-local-app-server.md) · 仅覆盖路线 A
 
-**当前进度**　N0 原版对照已完成。N1a 至 N6b 均待开发或验证。**建议先交付 [N1a](#n1a-启动握手与退出)**，让 `dot-native` 能在空目录中启动、握手和退出。这一段不登录、不打开房间，也不需要 Pi。
+**当前进度**　N0 原版对照与 [N1a 离线验收](#n1a-启动握手与退出)已完成。`dot-native` 可在空目录中启动、握手和退出。下一段 N1b 用模拟账号核对无终端登录与 Dot 列表，尚未开始。
 
 ## 怎样分批交付
 
@@ -19,7 +19,7 @@
 
 ### 验收约定
 
-- **按段复现。** 每段交付实现、该段可单跑的测试或演示入口、合成输入、预期事件和实际结果。用编号标记测试，记录仓库、提交号、运行命令、通过数及未测项。新目标和测试名均为规划，当前可用的原版证据见 [N0](#n0-原版对照)。
+- **按段复现。** 每段交付实现、该段可单跑的测试或演示入口、合成输入、预期事件和实际结果。用编号标记测试，记录仓库、提交号、运行命令、通过数及未测项。已验证的范围见[单段验收记录](#单段验收记录)。
 - **分开记录。** 离线单测、真实进程配模拟服务、Orca 测试单聊、真实 Dot 房间分别记录。模拟通过只覆盖相应边界。真实房间验收集中在 N6b，可按单项提前进行。
 - **可重复运行。** 离线测试从临时 Home、缓存和会话文件开始。模拟登录、HTTP、WebSocket 与其他模型均在本机，记录请求次数和有序事件。每段跑完关闭本段进程、释放订阅、清理临时数据。合成夹具可入库，真实账号只保留脱敏计数、耗时与结论。
 - **保留上一个可用版本。** 各段按独立构建产物或模块启用。失败时停用当段、恢复上一段程序及匹配的数据目录。未确认的外发先核对原消息，不自动重投。官方客户端和其他模型的默认入口始终不变。
@@ -29,11 +29,11 @@
 | 位置 | 用途 |
 | --- | --- |
 | `/Volumes/WorkSSD/projects/codex/codex` 的 `codex-dot` 分支 | N1–N3。Rust 位置下文相对 `codex-rs/tui/`。复用 `src/dot/` 和 `src/app/dots/`，用独立二进制承载本机协议 |
-| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。拟用 `bin/dot-native` 和 `native/{home,cache}/` 试用 |
+| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。已安装 `bin/dot-native`，N1a 仅用临时 Home |
 | `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` | N4。独立 TypeScript 入口及测试。启动参数、模拟子进程和样例都放在适配器一侧 |
 | Pi 调度插件，仓库位置待定 | N5。先用独立测试模块验收输入、结果和调度契约。正式接入时只有调度器写主历史，不改 Pi 或 Orca 核心 |
 
-Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME` 和运行缓存改到临时目录，保留 WorkSSD 的工具链和编译缓存。N1a 落地后按下列入口核对构建，具体单段测试命令随对应提交补齐。
+Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME` 和运行缓存改到临时目录，保留 WorkSSD 的工具链和编译缓存。以下命令核对构建，N1a 隔离测试步骤见 Codex 仓库的 `docs/dot-native.md`。
 
 ```sh
 cd /Volumes/WorkSSD/projects/codex/codex
@@ -60,7 +60,7 @@ cargo build --locked -p codex-cli --bin codex
 2. 分别注入坏 JSON、未知方法和不兼容版本。确认错误可识别，坏行不影响后续合法请求，版本不兼容时不打开房间。关闭 stdin 后等待进程退出。
 3. 对照原版启动普通 CLI、App Server 和模拟房间中的 `/dot`、`/agents`。比较两次运行的子进程、网络请求和输出。
 
-以下为 N1a 拟交付的输入样例，N4a 的测试使用相同握手格式。后续增加能力时改测未声明的方法。
+以下输入对应 `tests/fixtures/dot-native/n1a.jsonl`，N4a 的测试使用相同握手格式。后续增加能力时改测未声明的方法。
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
@@ -192,6 +192,6 @@ cargo build --locked -p codex-cli --bin codex
 | 编号 | 交付及验收范围 | 当前结论 | 证据 |
 | --- | --- | --- | --- |
 | N0 | 未修改的 Codex | 已完成对照 | [原版记录](#n0-原版对照) |
-| N1a | 独立入口与握手 | 下一段，未开始 | 待补 |
+| N1a | 独立入口与握手 | 本地离线通过。握手 v1、`offline`、空能力，发送返回 `-32601`，EOF 退出 0 | Codex `8276ca4` 的 `docs/dot-native.md` 和 `scripts/dot_native_compare.py`。进程测试 2/2，含该两项的 Dot 回归 86/86。重新链接的 CLI 与基线在模拟服务下的行为和请求计数一致 |
 
 后续按编号追加。每条证据包含运行环境与版本、输入样例、复现命令、预期与实际计数、未通过或未验证项、停用后状态。真实房间的证据单独标明测试端，避免把原版 TUI 结果计给 Native 或 Pi。
