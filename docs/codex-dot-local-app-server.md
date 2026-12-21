@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-21 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送。Pi 适配和调度仍在设计中。
+2026-12-21 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。Pi 适配和调度仍在设计中。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -51,6 +51,12 @@
 2026-12-21 H1 实机验证与原版基线分时复用 WorkSSD 的 `runtime/home` 和 `runtime/cache`。只验证了与系统目录隔离，未验证两版间的凭据、数据库、日志和缓存隔离或同时在线。以终端提交到 Hook 首次观察为准，短文本回复耗时 7.120 秒，带图请求的文字与纯图回复分别为 11.512 和 32.692 秒，引用回复为 11.188 秒。每项一次。官方预览中可核对图片色块交换，Hook 本身仅提供附件引用。真实房间的完整时序和复现步骤见 Codex 仓库 `docs/dot-hook.md`。
 
 H1 观察到三个影响后续接入的行为。进入消息导航时会补入旧历史。关闭再打开同一房间时代次会改变，消息 ID 可以全部重复。切回编程界面再返回时，如内容不变，可能没有新快照。未来适配器需要明确区分视图生命周期和消息更新，再决定哪些内容可以写入 Pi。
+
+### 2026-12-21 · H3a-3 控制 v2 真实主房间
+
+Codex `8719b94` 用 WorkSSD 的既有实验 Home 分时运行，前台房间与控制查询一致。普通文字和引用第一条 Dot 回信各测一次。自控制端发送起，入队用时 0.002 和 0.004 秒，本人回显用时 1.314 和 1.381 秒，收到 Dot 回信用时 7.438 和 3.461 秒。两次的官方请求 ID 分别匹配本人消息。停放后房间查询为空。
+
+发送前已有 `working`，首条 Dot 回信未引用本人消息，第二条则直接引用对应提交。测试依靠唯一标记核对两次回信。Pi 适配时，活动状态和时间先后不足以确定回复归属，缺少引用的推送仍按独立来信处理。完整时序见 Codex 仓库 [真实主房间记录](https://github.com/hoholidayx/codex/blob/8719b94cdfdd7b592439fb38b1fc3498a812f8c5/docs/dot-hook.md)。
 
 ### 2026-12-20 · 随包 CLI 离线对照
 
@@ -104,7 +110,7 @@ H1 观察到三个影响后续接入的行为。进入消息导航时会补入�
 | 个人源码 | `codex/` | 已浅克隆，分支 `codex-dot` |
 | 原版基线 | `runtime/bin/codex-dot` → `runtime/bin/codex-dev`、`runtime/home/` | 已存在。启动脚本设置独立 Home，保留交互式 `/dot` 作为对照 |
 | 构建 | `runtime/env.sh`、`runtime/{cargo,rustup,target,cache,venv}/` | 已存在，构建时使用 |
-| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2`，H3a-1 为 `runtime/bin/codex-dot-hook-h3a1`，H3a-2 为 `runtime/bin/codex-dot-hook-h3a2` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
+| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2`，H3a-1 为 `runtime/bin/codex-dot-hook-h3a1`，H3a-2 为 `runtime/bin/codex-dot-hook-h3a2`，H3a-3 精简版为 `runtime/bin/codex-dot-hook-h3a3-v2` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
 
 基线曾按用户指示复制一次登录文件，未验证凭据刷新互不影响。实验端不链接或反写基线凭据。实际运行前检查 Home、数据库、日志、缓存和 daemon 连接。回退时关闭实验 TUI，恢复原启动入口。
 
@@ -114,7 +120,7 @@ H1 观察到三个影响后续接入的行为。进入消息导航时会补入�
 
 以 Codex `f3db171` 为原版。H1 在 `codex-rs/tui/src/app/dots/mod.rs` 添加 Unix 模块、状态字段和观察点。H2 在 `App::handle_dot` 消费事件前识别来源，处理后从官方房间取状态。另在 `park_dot` 及同目录 `account.rs` 的关闭、停用、身份重置位置通知观察器。快照只从正常处理尾部发布，生命周期钩子独立生效。实现放在同目录 `hook.rs`。H3a-1 只在该 Hook 内复用展示与失活通知，控制协议放在 `hook_control.rs`。相对 H2 未增加官方源码挂点。
 
-H3a-2 在 `tui/src/dot/mod.rs` 增加 Unix 专用的 `HookSend` 事件和不含正文的调试名称，在 `app/dots/mod.rs` 增加该事件的派发分支，向原观察点传入官方事件发送器。其余新增行为留在 Hook 下。未修改 `RoomSync`、历史合并、`sending.rs`、远端传输、输入框、CLI、App Server、Cargo 依赖或终端绘制。
+H3a-2 在 `tui/src/dot/mod.rs` 增加 Unix 专用的 `HookSend` 事件和不含正文的调试名称，在 `app/dots/mod.rs` 增加该事件的派发分支，向原观察点传入官方事件发送器。H3a-3 精简版给该事件加上可选的 `reply_to`，删去独立确认通道和 `hook_send.rs`。外部引用在入队前调用 `Room::can_send_reply`，避免无效目标写入 TUI 的重试草稿。其余新增行为留在 Hook 下。未修改 `RoomSync`、历史合并、`sending.rs`、远端传输、输入框、CLI、App Server、Cargo 依赖或终端绘制。
 
 原先 N1–N2 的 `dot-native` 另行维护握手、房间、订阅与恢复。一次漏推会出现官方 TUI 已按 `after=m1` 补齐 m2，而独立视图只收到 m3 的分歧。已撤去这条路径和专用协议，旧测试记录可从 Codex 旧提交查阅。今后的缺口、重连、回执和预览决策都留在官方实现中。
 
@@ -140,7 +146,7 @@ H2 每行一个 UTF-8 JSON 对象，共有字段为 `version=2`、`event`、`seq
 
 ## H3 双通道决策
 
-用户选择在官方 TUI 业务层增加输入 Hook。保留现有的 `CODEX_DOT_HOOK_SOCKET` 单向 JSONL v2 事件流。新增 `CODEX_DOT_CONTROL_SOCKET` 双向 JSONL v1，按请求 ID 逐条响应。两条通道均由本机接收方先在私有目录监听不同的绝对路径，实验 TUI 主动连接。可单独启用，路径相同时只保留事件输出。控制异常、慢读或断开不改变事件连接和官方操作。控制通道仅在 TUI 初始化 Dot 状态时尝试一次，不做持久队列或后台服务。
+用户选择在官方 TUI 业务层增加输入 Hook。保留现有的 `CODEX_DOT_HOOK_SOCKET` 单向 JSONL v2 事件流。新增 `CODEX_DOT_CONTROL_SOCKET` 双向 JSONL v2，按请求 ID 逐条响应。两条通道均由本机接收方先在私有目录监听不同的绝对路径，实验 TUI 主动连接。可单独启用，路径相同时只保留事件输出。控制异常、慢读或断开不改变事件连接和官方操作。控制通道仅在 TUI 初始化 Dot 状态时尝试一次，不做持久队列或后台服务。
 
 ```text
                           ┌── events.sock  ◀── H2 业务快照
@@ -151,39 +157,27 @@ pi-dots（后续接入） ──────┤
 用户在终端操作 ────────────▶ 官方业务事件 → 官方发送队列 → Dot
 ```
 
-### H3a-1 控制协议（默认只读）
+### H3a 控制协议
 
-仅 `initialize` 和 `room.current`。使用换行分隔的 JSON 对象，`id` 为非空字符串，响应回显同一 ID。先协商版本。同版本重复握手允许，失败的重握手不破坏已建立的会话。只返回最后由官方 TUI 确认可展示的前台房间标识。没有前台房间时返回 `null`。不会打开、切换、查询远端或推进已读。没有已读、消息、附件、凭据、发送或订阅控制方法。
+控制协议 v2 使用 UTF-8 JSONL。每条请求只回一行。握手拒绝 v1，旧客户端不会误等第二条发送响应。事件协议仍为 H2 v2。两条连接之间没有顺序保证。
 
 ```jsonl
-{"id":"1","method":"initialize","version":1}
-{"id":"1","result":{"version":1,"capabilities":["room.current"]}}
+{"id":"1","method":"initialize","version":2}
+{"id":"1","result":{"version":2,"capabilities":["room.current","message.send","message.send.reply_to"]}}
 {"id":"2","method":"room.current"}
-{"id":"2","result":{"room":null}}
-{"id":"3","method":"room.current"}
-{"id":"3","result":{"room":{"dot_id":"dot","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8"}}}
+{"id":"2","result":{"room":{"dot_id":"dot","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8"}}}
+{"id":"3","method":"message.send","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8","text":"第一行\n第二行"}
+{"id":"3","result":{"request_id":"0ecb53b9-dfc5-49b1-aad9-be29d66dfe11"}}
+{"id":"4","method":"message.send","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8","text":"回复这一条","reply_to":"m7"}
+{"id":"4","result":{"request_id":"2aa69de5-a14e-443d-9fdd-65b0e35a2c1a"}}
 ```
 
-只读模式下控制任务仅持有前台标识的读取端。仅开控制时不构造 H2 消息快照。请求按 UTF-8 编码，每行含换行最多 4096 字节。坏 JSON、无效 ID、版本不符、未握手查询和未知方法分别返回 `invalid_json`、`invalid_id`、`unsupported_version`、`not_initialized` 和 `unknown_method`。超长、EOF 或单次写响应超过 5 秒即结束控制连接。两个通道之间没有到达顺序保证。
+- 默认只有 `room.current`。未开房、停放和关闭时返回 `room: null`。发送需单次设置 `CODEX_DOT_ALLOW_SEND=1`。原样带回前台房间和代次，引用可选，只传直接父消息 ID。每行含换行最多 4096 字节。超长或单次写入阻塞超过 5 秒结束该连接。
+- `id` 仅匹配请求与响应。重复使用会派发新命令。成功响应的 `request_id` 只表示已进入官方队列。调用方在同一房间和代次的 H2 快照中按 `author=self` 和 `request_id` 匹配本人回显，取消息 `id`。Dot 的 `reply_to` 可以指向该消息。非本人消息的 `request_id` 为 null。
+- 控制通道单独使用时只知道入队结果。Hook 不等待投递、不去重、不补发。断连、没有看到回显或结果不明时由调用方核对。投递失败和重试草稿沿用官方 TUI 行为。
+- 错误示例为 `{"id":"4","error":"stale_room"}`。换房、手动草稿冲突、无效目标或参数分别返回 `stale_room`、`draft_conflict`、`reply_unavailable`、`invalid_params`。未入队返回 `not_queued`，派发失联返回 `unavailable`。握手版本不符返回 `unsupported_version`，只读时发送返回 `unknown_method`。
 
-停放、关闭、功能停用时移除当前房间。登录重置时结束旧控制连接，下一账号需重新启动实验端。查询只描述当前视图，远端短时断线不等同房间关闭。
-
-### H3a-2 纯文字发送
-
-只给当次实验 TUI 增设 `CODEX_DOT_ALLOW_SEND=1`。启用控制通道并成功握手后，能力列表增加 `message.send`。单独开启事件输出或设置只读控制变量时均无法发送。取消发送变量并重启可恢复只读。以下请求和响应使用合成数据。
-
-```jsonl
-{"id":"call-1","method":"message.send","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8","text":"第一行\n第二行"}
-{"id":"call-1","result":{"status":"accepted","attempt_id":"0ecb53b9-dfc5-49b1-aad9-be29d66dfe11"}}
-{"id":"call-1","result":{"status":"confirmed","attempt_id":"0ecb53b9-dfc5-49b1-aad9-be29d66dfe11","message_id":"m5"}}
-```
-
-1. 从 `room.current` 取得房间和代次。发送只接受这五个字段，沿用整行 4096 字节预算。拒绝空白文本、引用和图片字段，保留文字原样。每条控制连接一次处理一个请求。
-2. TUI 在派发时再核对功能开关、房间、代次、前台展示及草稿。停放、正在换房、存在手动输入、引用、重试或待发冲突时拒绝。使用手动 `Event::Send` 的同一入口 `App::send_dot_message`。账号核对、排队、请求 ID、远端发送、历史核实与草稿恢复均由官方逻辑负责。
-3. 入队后返回 `accepted`，纯文字的官方尝试 ID 等于请求 ID。尝试离开待发队列后，核对官方已合并的本人消息及请求 ID，匹配才返回 `confirmed` 和最终消息 ID。实时推送与 HTTP 任一先到均可确认。控制通道逐条应答，无需订阅 H2。发送确认只说明本人消息已投递，Dot 的异步回复仍由 H2 单独接纳。
-4. 入队前明确拒绝返回 `failed` 和原因。等待接纳超过 5 秒或接纳后等待确认超过 60 秒、失活中断或无法核实投递时返回 `unknown`。断流或结果未知时先核对，禁止自动补发。当前连接对已接纳和结果未知的 ID 返回 `duplicate_id`，不会重新提交。没有跨进程去重保证。
-
-H3a-3 再验引用、迟到确认、换房与失败恢复。H3c 的图片上传可能变更请求 ID，需单独关联调用、尝试、上传请求和消息 ID。
+取消发送开关并重启恢复只读。需回退 v1 时搭配旧版客户端和 `runtime/bin/codex-dot-hook-h3a2`。H3c 若因上传变更请求 ID，优先透传官方关联字段。
 
 ### 图像和运行方式
 
@@ -208,7 +202,7 @@ H3a-3 再验引用、迟到确认、换房与失败恢复。H3c 的图片上传�
 
 ### 调度器与 pi-dots 的接口草案
 
-调度器保留完整的 Pi 历史，只把本次派发所需的数据交给适配器。以下为进程内接口草案，和现有单向快照分开演进。
+调度器只把本次派发所需的数据交给适配器。以下为 Pi 内部接口草案。调用去重、等待时限和投递状态由适配器根据控制响应及本人回显维护。Hook 不生成这些状态。
 
 ```ts
 type DotDispatch = {
