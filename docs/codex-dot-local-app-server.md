@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-21 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期。Pi 适配和调度仍在设计中。
+2026-12-21 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询。Pi 适配和调度仍在设计中。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -104,7 +104,7 @@ H1 观察到三个影响后续接入的行为。进入消息导航时会补入�
 | 个人源码 | `codex/` | 已浅克隆，分支 `codex-dot` |
 | 原版基线 | `runtime/bin/codex-dot` → `runtime/bin/codex-dev`、`runtime/home/` | 已存在。启动脚本设置独立 Home，保留交互式 `/dot` 作为对照 |
 | 构建 | `runtime/env.sh`、`runtime/{cargo,rustup,target,cache,venv}/` | 已存在，构建时使用 |
-| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
+| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2`，H3a-1 为 `runtime/bin/codex-dot-hook-h3a1` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
 
 基线曾按用户指示复制一次登录文件，未验证凭据刷新互不影响。实验端不链接或反写基线凭据。实际运行前检查 Home、数据库、日志、缓存和 daemon 连接。回退时关闭实验 TUI，恢复原启动入口。
 
@@ -112,7 +112,7 @@ H1 观察到三个影响后续接入的行为。进入消息导航时会补入�
 
 ### 最小改动
 
-以 Codex `f3db171` 为原版。H1 在 `codex-rs/tui/src/app/dots/mod.rs` 添加 Unix 模块、状态字段和观察点。H2 在 `App::handle_dot` 消费事件前识别来源，处理后从官方房间取状态。另在 `park_dot` 及同目录 `account.rs` 的关闭、停用、身份重置位置通知观察器。快照只从正常处理尾部发布，生命周期钩子独立生效。实现放在同目录 `hook.rs`。没有修改 `src/dot/`、`RoomSync`、历史合并、发送、CLI、App Server、Cargo 依赖或终端绘制。
+以 Codex `f3db171` 为原版。H1 在 `codex-rs/tui/src/app/dots/mod.rs` 添加 Unix 模块、状态字段和观察点。H2 在 `App::handle_dot` 消费事件前识别来源，处理后从官方房间取状态。另在 `park_dot` 及同目录 `account.rs` 的关闭、停用、身份重置位置通知观察器。快照只从正常处理尾部发布，生命周期钩子独立生效。实现放在同目录 `hook.rs`。H3a-1 只在该 Hook 内复用展示与失活通知，控制协议放在 `hook_control.rs`。相对 H2 未增加官方源码挂点。没有修改 `src/dot/`、`RoomSync`、历史合并、发送、CLI、App Server、Cargo 依赖或终端绘制。
 
 原先 N1–N2 的 `dot-native` 另行维护握手、房间、订阅与恢复。一次漏推会出现官方 TUI 已按 `after=m1` 补齐 m2，而独立视图只收到 m3 的分歧。已撤去这条路径和专用协议，旧测试记录可从 Codex 旧提交查阅。今后的缺口、重连、回执和预览决策都留在官方实现中。
 
@@ -138,7 +138,7 @@ H2 每行一个 UTF-8 JSON 对象，共有字段为 `version=2`、`event`、`seq
 
 ## H3 双通道决策
 
-用户选择在官方 TUI 业务层增加输入 Hook。保留现有的 `CODEX_DOT_HOOK_SOCKET` 单向 JSONL v2 事件流。新增 `CODEX_DOT_CONTROL_SOCKET` 双向 JSONL v1，按请求 ID 逐条响应。两条通道均由本机接收方先在私有目录监听不同的绝对路径，实验 TUI 主动连接。可单独启用，路径相同时只保留事件输出。控制异常、慢读或断开不改变事件连接和官方操作。首期只在启动时尝试一次，不做持久队列或后台服务。
+用户选择在官方 TUI 业务层增加输入 Hook。保留现有的 `CODEX_DOT_HOOK_SOCKET` 单向 JSONL v2 事件流。新增 `CODEX_DOT_CONTROL_SOCKET` 双向 JSONL v1，按请求 ID 逐条响应。两条通道均由本机接收方先在私有目录监听不同的绝对路径，实验 TUI 主动连接。可单独启用，路径相同时只保留事件输出。控制异常、慢读或断开不改变事件连接和官方操作。控制通道仅在 TUI 初始化 Dot 状态时尝试一次，不做持久队列或后台服务。
 
 ```text
                           ┌── events.sock  ◀── H2 业务快照
@@ -161,6 +161,8 @@ pi-dots（后续接入） ──────┤
 {"id":"3","method":"room.current"}
 {"id":"3","result":{"room":{"dot_id":"dot","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8"}}}
 ```
+
+控制任务仅持有前台标识的读取端。仅开控制时不构造 H2 消息快照。请求按 UTF-8 编码，每行含换行最多 4096 字节。坏 JSON、无效 ID、版本不符、未握手查询和未知方法分别返回 `invalid_json`、`invalid_id`、`unsupported_version`、`not_initialized` 和 `unknown_method`。超长、EOF 或单次写响应超过 5 秒即结束控制连接。两个通道之间没有到达顺序保证。
 
 停放、关闭、功能停用时移除当前房间。登录重置时结束旧控制连接，下一账号需重新启动实验端。查询只描述当前视图，远端短时断线不等同房间关闭。未来派发时仍须在官方事件循环重新检查房间、代次、账号和前台状态。
 
