@@ -2,7 +2,7 @@
 
 2026-12-21 · [架构和协议](codex-dot-local-app-server.md) · 仅覆盖路线 A
 
-**当前进度**　N0 原版对照与 [N1a 离线验收](#n1a-启动握手与退出)已完成。`dot-native` 可在空目录中启动、握手和退出。下一段 N1b 用模拟账号核对无终端登录与 Dot 列表，尚未开始。
+**当前进度**　已完成 N0 原版对照、N1a 离线握手和 [N1b 模拟目录验收](#n1b-无终端登录核对与-dot-列表)。独立进程可以核对账号并列出 Dot，尚未接入真实房间。下一段 N2a 为只读房间。
 
 ## 怎样分批交付
 
@@ -29,11 +29,11 @@
 | 位置 | 用途 |
 | --- | --- |
 | `/Volumes/WorkSSD/projects/codex/codex` 的 `codex-dot` 分支 | N1–N3。Rust 位置下文相对 `codex-rs/tui/`。复用 `src/dot/` 和 `src/app/dots/`，用独立二进制承载本机协议 |
-| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。已安装 `bin/dot-native`，N1a 仅用临时 Home |
+| `/Volumes/WorkSSD/projects/codex/runtime/` | 构建工具和产物。保留原有 `bin/codex-dot`、`bin/codex-dev`、`home/` 作对照。已安装 `bin/dot-native`，N1 两段验收均使用临时 Home |
 | `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` | N4。独立 TypeScript 入口及测试。启动参数、模拟子进程和样例都放在适配器一侧 |
 | Pi 调度插件，仓库位置待定 | N5。先用独立测试模块验收输入、结果和调度契约。正式接入时只有调度器写主历史，不改 Pi 或 Orca 核心 |
 
-Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME` 和运行缓存改到临时目录，保留 WorkSSD 的工具链和编译缓存。以下命令核对构建，N1a 隔离测试步骤见 Codex 仓库的 `docs/dot-native.md`。
+Rust 构建在独立 shell 中加载 `runtime/env.sh`。它会指向对照 Home，跑离线测试前将 `CODEX_HOME` 和运行缓存改到临时目录，保留 WorkSSD 的工具链和编译缓存。以下命令核对构建，N1 隔离测试步骤见 Codex 仓库的 `docs/dot-native.md`。
 
 ```sh
 cd /Volumes/WorkSSD/projects/codex/codex
@@ -74,6 +74,8 @@ cargo build --locked -p codex-cli --bin codex
 **前置**　N1a。**交付**　接入官方 `Client::connect` 所需的本机 App Server 句柄及 `dot/list`。本段只列目录。
 
 **验收**　用模拟账号提供一个主 Dot 和一个共享 Dot，分页返回。正确登录得到两项和正确的主标记。依次模拟未登录、两边身份不符、登录失效，均返回可识别的错误。检查请求记录，列表请求没有打开共享私聊、读取消息、启动订阅或创建编程轮次。无法脱离终端取得有效句柄时，本段保持待解决，不绕过身份核对。
+
+**复现**　在 Codex 仓库 `codex-rs` 的隔离环境执行 `just test -p codex-tui --locked -E 'test(dot_native::)'`。此命令单跑 Native 8 项。用例自动创建测试 Home、合成登录和本机服务。进程使用 `--directory` 和 `tests/fixtures/dot-native/n1b.jsonl`，缺少该启动参数时保留 N1a 的离线协议。未登录、身份不符、HTTP 401 分别映射为 `-32011`、`-32012`、`-32013`。握手和通知均不访问账号。
 
 ## N2 只读房间
 
@@ -193,5 +195,6 @@ cargo build --locked -p codex-cli --bin codex
 | --- | --- | --- | --- |
 | N0 | 未修改的 Codex | 已完成对照 | [原版记录](#n0-原版对照) |
 | N1a | 独立入口与握手 | 本地离线通过。握手 v1、`offline`、空能力，发送返回 `-32601`，EOF 退出 0 | Codex `8276ca4` 的 `docs/dot-native.md` 和 `scripts/dot_native_compare.py`。进程测试 2/2，含该两项的 Dot 回归 86/86。重新链接的 CLI 与基线在模拟服务下的行为和请求计数一致 |
+| N1b | 内嵌 App Server、登录核对与 `dot/list` | 模拟通过。主 Dot 与共享 Dot 分页返回，错误时无部分目录。无房间读写、订阅或编程轮次 | Codex `ac7667c` 的 `docs/dot-native.md`。修复失败重握手后 Native 8 项与既有 Dot 84 项共 92/92 通过。修复前完整 TUI 复跑 7257 项通过、10 项跳过。未测真实账号 |
 
 后续按编号追加。每条证据包含运行环境与版本、输入样例、复现命令、预期与实际计数、未通过或未验证项、停用后状态。真实房间的证据单独标明测试端，避免把原版 TUI 结果计给 Native 或 Pi。

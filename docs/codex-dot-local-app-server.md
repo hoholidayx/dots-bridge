@@ -1,10 +1,10 @@
 # Codex Dot 独立客户端与 Pi 多后端调度
 
-2026-12-21 · 原版 Codex 已实测，独立客户端已通过离线握手验收，原生适配器与调度插件待开发
+2026-12-21 · 原版 Codex 已实测，独立客户端已通过离线握手与模拟目录验收，原生适配器与调度插件待开发
 
 **一个 Pi 会话维护一条可共享的对话历史，每次调用单独决定后端能看到什么。** Dot 的收发统一通过独立的 Codex Native Client。发给 Dot 的内容只包含指定的当前输入和选定附件。接纳的回复写回发起会话所在的 Pi 分支，其他模型可以继续使用。
 
-**[分段交付与独立验收计划](codex-dot-delivery-plan.md)** 记录每段的前置条件、交付物、验收步骤和回退办法。N0 原版对照和 N1a 独立进程握手已完成，下一段是 N1b 无终端登录核对与 Dot 列表。
+**[分段交付与独立验收计划](codex-dot-delivery-plan.md)** 记录每段的前置条件、交付物、验收步骤和回退办法。N0 至 N1b 已完成，下一段是 N2a 只读房间。独立客户端尚未使用真实账号。
 
 ## 首选方案与备选路线
 
@@ -102,7 +102,7 @@ Pi 调度插件
 | 个人源码 | `codex/` | 已浅克隆，分支 `codex-dot` |
 | 原版基线 | `runtime/bin/codex-dot` → `runtime/bin/codex-dev`、`runtime/home/` | 已存在。启动脚本设置独立 Home，保留交互式 `/dot` 作为对照 |
 | 构建 | `runtime/env.sh`、`runtime/{cargo,rustup,target,cache,venv}/` | 已存在，构建时使用 |
-| Native 子进程 | `runtime/bin/dot-native`、`runtime/native/{home,cache}/` | 已安装独立程序，离线验收使用临时目录。持久 Home 和缓存留到后续阶段 |
+| Native 子进程 | `runtime/bin/dot-native`、`runtime/native/{home,cache}/` | 目录模式显式传入独立的绝对路径 `CODEX_HOME`。模拟验收仅用临时目录，持久登录与缓存留到后续阶段 |
 
 基线曾按用户指示复制一次登录文件。这验证了同账号可访问，未验证刷新凭据互不影响。Native 的 Home 建议独立登录，不在启动时同步、链接或反写基线凭据。启动检查实际 Home、数据库、日志、缓存及 daemon 连接，登录由 Codex 管理。升级先以临时目录验证，回退使用相匹配的程序和数据目录。
 
@@ -110,8 +110,8 @@ Pi 调度插件
 
 ### 如何复用官方实现并保持 TUI 独立
 
-1. **独立入口。** N1a 已在 `codex-rs/tui/Cargo.toml` 显式声明 `dot-native` 二进制目标，保留 `autobins = false`，未新增 crate feature。后续接入通信层时，在库内访问现有私有模块，向二进制只暴露运行入口。官方 `/dot`、`/agents`、普通 `codex`、`codex app-server` 和现有 `tui_dots` 设置均不启动它。官方渲染和输入路径保持原样。无需启动隐藏终端或解析 ANSI。
-2. **通信层。** 复用官方 Client、登录校验、房间解析、订阅、重连、发送和图片传输。独立进程内保留官方登录核对需要的本机 App Server 句柄。先验证无终端时如何取得句柄、接收事件和驱动定时同步。不要用空身份、虚构编程轮次或重复实现网络协议绕过依赖。
+1. **独立入口。** N1a 在 `codex-rs/tui/Cargo.toml` 显式声明 `dot-native` 二进制目标，保留 `autobins = false`，未新增 crate feature。N1b 由库内的 `dot_native` 模块调用已有私有模块。官方 `/dot`、`/agents`、普通 `codex`、`codex app-server` 和现有 `tui_dots` 设置均不启动它。官方渲染和输入路径保持原样。无需启动隐藏终端或解析 ANSI。
+2. **通信层。** `--directory` 模式在首次有效的 `dot/list` 请求时启动内嵌 App Server，进程内保留句柄到 EOF。每次列目录调用官方 `Client::connect` 核对身份，复用 `Client::catalog` 完成分页。跳过官方目录 UI 的最新消息探测。后续再接入房间解析、订阅、重连、发送和图片传输。
 3. **房间状态层。** 复用 `Room` 已有的消息合并、版本、回复、确认和重试规则。现有 `Room` 含输入草稿、书签等 TUI 状态，部分操作要求 `App`、`Tui` 和事件发送器。优先由独立模块调用已有函数。必须拆分时仅提取可回归验证的纯逻辑，保持官方 TUI 的行为和调用语义，避免维护两套同步算法。若无法无副作用拆出，先记录具体依赖，保留原版作对照。
 4. **前端适配层。** 从本进程已校验的房间状态构造协议对象。按已确认成员身份过滤，区分本地回显、确认消息和回执。原有 `paint_dot_messages()` 和 `DotMessageCell` 仅用于核对展示语义。TypeScript 客户端负责进程、协议和事件分发，先作为 pi-dots 的内部模块，暂不要求独立发包。
 
@@ -132,8 +132,9 @@ Pi 调度插件
 
 | 方法 | 方向 | 语义 |
 | --- | --- | --- |
-| `initialize` | 请求 | N1a 接受 `protocol_version: 1`，返回同版本、`mode: "offline"` 和 `capabilities: []`。后续按实际接入情况声明模式与能力 |
-| `dot/list`、`dot/open` | 请求 | 显式选择 `primary` 或 `dot_id`，返回解析出的房间、`view_id` 和首屏基线。每次打开换新视图 |
+| `initialize` | 请求 | 接受 `protocol_version: 1`。默认返回 `mode: "offline"` 与空能力。带 `--directory` 返回 `mode: "directory"` 与 `capabilities: ["dot/list"]`。握手不触发登录 |
+| `dot/list` | 请求 | 目录模式完成握手后返回 `items`，每项含 `dot_id`、`display_name`、`is_primary`、`is_shared`。不返回房间 ID 或消息 |
+| `dot/open` | 请求，N2a 规划 | 显式选择 `primary` 或 `dot_id`，返回解析出的房间、`view_id` 和首屏基线。每次打开换新视图 |
 | `dot/history`、`dot/snapshot` | 请求、通知 | 按需翻页、重新同步。区分首屏、补页、重连和实时新增，快照不批量写入 Pi |
 | `dot/send` | 请求 | 提交指定文本、有序图片及可选的明确引用。返回发送受理标识，后续按发送状态确认 |
 | `dot/sendStatus` | 通知 | 上传、发送、已确认、失败、结果未知。确认时提供服务端消息 ID，不能据此宣告 Dot 已完成回答 |
