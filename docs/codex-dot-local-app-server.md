@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 已通过回环与真实主房间按需取图验收。Pi 适配和调度仍在设计中。
+2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图与 H3c-1 单图发送已通过回环和真实主房间验收。Pi 适配和调度仍在设计中。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -110,7 +110,7 @@ Codex `8719b94` 用 WorkSSD 的既有实验 Home 分时运行，前台房间与�
 | 个人源码 | `codex/` | 已浅克隆，分支 `codex-dot` |
 | 原版基线 | `runtime/bin/codex-dot` → `runtime/bin/codex-dev`、`runtime/home/` | 已存在。启动脚本设置独立 Home，保留交互式 `/dot` 作为对照 |
 | 构建 | `runtime/env.sh`、`runtime/{cargo,rustup,target,cache,venv}/` | 已存在，构建时使用 |
-| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2`，H3a-1 为 `runtime/bin/codex-dot-hook-h3a1`，H3a-2 为 `runtime/bin/codex-dot-hook-h3a2`，H3a-3 精简版为 `runtime/bin/codex-dot-hook-h3a3-v2`，H3b 为 `runtime/bin/codex-dot-hook-h3b` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
+| 自编译 TUI | H1 为 `runtime/bin/codex-dot-hook`，H2 为 `runtime/bin/codex-dot-hook-h2`，H3a-1 为 `runtime/bin/codex-dot-hook-h3a1`，H3a-2 为 `runtime/bin/codex-dot-hook-h3a2`，H3a-3 精简版为 `runtime/bin/codex-dot-hook-h3a3-v2`，H3b 为 `runtime/bin/codex-dot-hook-h3b`，H3c-1 为 `runtime/bin/codex-dot-hook-h3c1` | 单独的 CLI 二进制。用显式的独立 Home、缓存、`--no-daemon` 和一次性 socket。模拟验收使用空临时目录与合成登录 |
 
 基线曾按用户指示复制一次登录文件，未验证凭据刷新互不影响。实验端不链接或反写基线凭据。实际运行前检查 Home、数据库、日志、缓存和 daemon 连接。回退时关闭实验 TUI，恢复原启动入口。
 
@@ -120,9 +120,11 @@ Codex `8719b94` 用 WorkSSD 的既有实验 Home 分时运行，前台房间与�
 
 以 Codex `f3db171` 为原版。H1 在 `codex-rs/tui/src/app/dots/mod.rs` 添加 Unix 模块、状态字段和观察点。H2 在 `App::handle_dot` 消费事件前识别来源，处理后从官方房间取状态。另在 `park_dot` 及同目录 `account.rs` 的关闭、停用、身份重置位置通知观察器。快照只从正常处理尾部发布，生命周期钩子独立生效。实现放在同目录 `hook.rs`。H3a-1 只在该 Hook 内复用展示与失活通知，控制协议放在 `hook_control.rs`。相对 H2 未增加官方源码挂点。
 
-H3a-2 在 `tui/src/dot/mod.rs` 增加 Unix 专用的 `HookSend` 事件和不含正文的调试名称，在 `app/dots/mod.rs` 增加该事件的派发分支，向原观察点传入官方事件发送器。H3a-3 精简版给该事件加上可选的 `reply_to`，删去独立确认通道和 `hook_send.rs`。外部引用使用 `Room::reply_parent` 查找主列表或已载入回复线程中的目标，入队前调用 `Room::can_send_reply`，避免无效目标写入 TUI 的重试草稿。其余新增行为留在 Hook 下。未修改 `RoomSync`、历史合并、`sending.rs`、远端传输、输入框、CLI、App Server、Cargo 依赖或终端绘制。
+H3a-2 在 `tui/src/dot/mod.rs` 增加 Unix 专用的 `HookSend` 事件和不含正文的调试名称，在 `app/dots/mod.rs` 增加该事件的派发分支，向原观察点传入官方事件发送器。H3a-3 精简版给该事件加上可选的 `reply_to`，删去独立确认通道和 `hook_send.rs`。外部引用使用 `Room::reply_parent` 查找主列表或已载入回复线程中的目标，入队前调用 `Room::can_send_reply`，避免无效目标写入 TUI 的重试草稿。其余新增行为留在 Hook 下。H3a 阶段未修改 `RoomSync`、历史合并、`sending.rs`、远端传输、输入框、CLI、App Server、Cargo 依赖或终端绘制。
 
 H3b 沿用前台房间通知。`hook_control.rs` 通过当前房间的官方 Client 取图。在 `tui/src/dot/upload.rs` 中抽出文件获取步骤，官方预览继续使用原解码和缩放流程。没有新增 TUI 事件或修改 H2 输出格式。
+
+H3c-1 复用 `HookSend`，改为传入由官方 `create_initial_user_message` 构造的草稿。官方输入框的 `images::caption` 会移除图片占位并裁掉首尾空白。控制端传入的是原文，因此仅在 `app/dots/sending.rs` 把图注处理后的原入队逻辑抽成 `enqueue_dot_message`，TUI 仍按原方式处理图注。两条入口共用官方上传、排队、确认与草稿恢复。没有增加挂点、上传进度事件或关联表。
 
 原先 N1–N2 的 `dot-native` 另行维护握手、房间、订阅与恢复。一次漏推会出现官方 TUI 已按 `after=m1` 补齐 m2，而独立视图只收到 m3 的分歧。已撤去这条路径和专用协议，旧测试记录可从 Codex 旧提交查阅。今后的缺口、重连、回执和预览决策都留在官方实现中。
 
@@ -155,7 +157,7 @@ pi-dots（后续接入）
   ├─ events.sock  ◀── H2 快照、附件 ID、生命周期
   └─ control.sock ⇄ 控制 v2
        ├─ room.current   → 前台房间与代次
-       ├─ message.send   → 官方发送队列 → 入队 ID
+       ├─ message.send   → 文字或单图，可附引用 → 官方发送队列 → 入队 ID
        └─ image.download → 官方文件接口 → 临时路径
 ```
 
@@ -165,7 +167,7 @@ pi-dots（后续接入）
 
 ```jsonl
 {"id":"1","method":"initialize","version":2}
-{"id":"1","result":{"version":2,"capabilities":["room.current","message.send","message.send.reply_to"]}}
+{"id":"1","result":{"version":2,"capabilities":["room.current","message.send","message.send.reply_to","message.send.image"]}}
 {"id":"2","method":"room.current"}
 {"id":"2","result":{"room":{"dot_id":"dot","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8"}}}
 {"id":"3","method":"message.send","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8","text":"第一行\n第二行"}
@@ -176,11 +178,11 @@ pi-dots（后续接入）
 
 - 默认只有 `room.current`。未开房、停放和关闭时返回 `room: null`。发送需单次设置 `CODEX_DOT_ALLOW_SEND=1`。原样带回前台房间和代次，引用可选，只传直接父消息 ID。控制请求每行含换行最多 4096 字节，超长时断开。响应和事件按换行读取，可以超过 4096 字节。单次写入阻塞超过 5 秒结束对应连接。
 - `id` 仅匹配请求与响应。重复使用会派发新命令。发送成功响应的 `request_id` 表示官方入队标识。失败后重发同文并引用同一目标时，官方可能沿用原 ID。调用方按本地调用区分轮次，不能假定每次都有新 ID。调用方在同一房间和代次的 H2 快照中按 `author=self` 和 `request_id` 匹配本人回显，取消息 `id`。Dot 的 `reply_to` 可以指向该消息。非本人消息的 `request_id` 为 null。
-- `message.send` 忽略 `metadata` 等无关字段。当前不支持的 `attachments`、`files`、`images` 和格式错误的 `reply_to` 仍返回 `invalid_params`，防止丢掉附件或引用后直接发送正文。
+- `message.send` 忽略 `metadata` 等无关字段。不支持的 `attachments`、`files` 以及格式错误的 `images` 或 `reply_to` 仍返回 `invalid_params`，防止丢掉附件或引用后直接发送正文。
 - 对于发送，控制通道单独使用时只知道入队结果。Hook 不等待投递、不去重、不补发。断连、没有看到回显或结果不明时由调用方核对。投递失败和重试草稿沿用官方 TUI 行为。
 - 错误示例为 `{"id":"4","error":"stale_room"}`。换房、手动草稿冲突、无效目标或参数分别返回 `stale_room`、`draft_conflict`、`reply_unavailable`、`invalid_params`。未入队返回 `not_queued`，派发失联返回 `unavailable`。握手版本不符返回 `unsupported_version`，只读时发送返回 `unknown_method`。
 
-取消发送开关并重启恢复只读。需回退 v1 时搭配旧版客户端和 `runtime/bin/codex-dot-hook-h3a2`。H3c 若因上传变更请求 ID，优先透传官方关联字段。
+取消发送开关并重启恢复只读。需回退 v1 时搭配旧版客户端和 `runtime/bin/codex-dot-hook-h3a2`。若保留文字和引用并停用发图，可切回 H3b 构建。
 
 ### 图像和运行方式
 
@@ -198,7 +200,17 @@ pi-dots（后续接入）
 - 通过请求 ID、消息 ID 和文件 ID 把结果关联到原附件。带空格的路径可写为 `![Dot 图片](</tmp/dot images/.tmpABC123.png>)`。失败保留附件和原文。Pi 如需持久展示，应在文件有效时接纳图片，历史记录使用稳定附件引用。Orca 实际渲染留待 N4c。
 - 2026-12-21 用 H3b 初验构建实测 `--no-alt-screen`，事件和下载开启，发送关闭。主房间首帧 2.626 秒。选取 H1 的既有测试回图，从控制请求到路径返回 1.245 秒，PNG 384×256、2316 字节，左蓝右红。停放后清理成功。各一次采样，无新消息。
 - 2026-12-22 修订版 `e395f9d`（arm64 UUID `BFE5CBA3-EB30-3133-B09B-4AD9CD79665A`）只做离线验收。回环对照验证仅在 Replies 中载入的消息可直接引用，下载中停放或读到控制端 EOF 后可释放临时文件，连续请求按序响应。接收方需在使用临时路径期间保持连接。
-- H3c 发图只交付选定的本地图片和本轮原文，沿用官方上传限制、顺序及重试。
+
+**H3c-1 单图发送**　沿用控制 v2。`CODEX_DOT_ALLOW_SEND=1` 现在也允许控制端按路径选择 TUI 可读的本地图片。握手中的 `message.send.image` 标记该能力。下载目录只影响收图。
+
+```jsonl
+{"id":"5","method":"message.send","room_id":"room","generation":"1e61e9ea-9e7c-4ee0-be9b-3bba6fb49be8","images":["/tmp/dot images/sample 1.png"]}
+{"id":"5","result":{"request_id":"c0de69cc-611f-4c3b-97c1-f5c9d9826aa6"}}
+```
+
+- `images` 只传一条非空本地路径，建议用绝对路径。附文字时增加 `text` 字段，保留空白与换行。纯图可省略正文。保留本地图片直到本人回显带上文件 ID，若失败后还要重试则继续保留。
+- 入队返回 `retry.request`。图片任务另有本地 `attempt`。首次发送按返回的请求 ID 关联 H2 本人回显。重试时更换图片可能改变发布 ID。官方 `dot/upload.rs` 和 `app/dots/images.rs` 负责更新，Hook 仅暴露入队时的 ID 与本人回显中的实际 ID。Pi 端应持续读 H2，独立等待控制响应。
+- 2026-12-22 用 Codex `d2f0aad` 在真实主房间发送两张 768×512 合成图，各一次。纯图 PNG 与带正文 JPEG 从请求到入队均约 0.001 秒，带附件本人回显分别为 5.134、4.649 秒，下载并核对像素分别为 11.370、5.895 秒。上传完成无单独时间戳。纯图测试中客户端在等待下载时暂停读事件，随后只读到半行。重开确认 Dot 收到并询问意图，未重发。图文测试独立读取事件，13.029 秒收到正确的随机六位数和左右颜色。
 
 开发阶段保留可见终端。未来由 Pi 管理独立 PTY，PTY 只承载官方界面，业务交互走两个 socket。模拟按键仅用于验收。放弃直接操作用户输入框、另建 Transport 或扩展 App Server 的方案，避免焦点竞争、草稿干扰和重复同步。Orca 原生 Chat 仍是独立备选。
 
