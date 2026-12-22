@@ -2,11 +2,13 @@
 
 本页记录 Novia 的阿里云 VPS 部署拓扑、Pi 接入、分层验收和恢复步骤。示例中的主机、证书路径和回调 URL 使用实际部署值。
 
-## Novia Dot 验收单聊（2026-12-22）
+## Novia Dot 验收单聊与本机 Server（2026-12-23）
 
 仅此 Bot 换用 [pi-dots `a99950e`](https://github.com/hoholidayx/pi-dots/commit/a99950e2502042063b38ca2464e40846d3554f87) 和本机 Server。Pi 共享模型目录新增 `pi-dots/pi-dots`，单聊选中 **Pi Dots**。旧 Bridge 收件配置已移出此 Bot。VPS、NAS、CC Switch 和其他 Bot 配置保持原状。若 CC Switch 重写模型目录，先核对该条目。
 
-在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`，同一命令可换用 `start`、`stop`、`restart`。Server 监听 `127.0.0.1:8787`，未设开机自启。实验 TUI 退出后 `/health` 显示 `disconnected`，Server 仍运行。再次使用时按 [TUI 启动步骤](https://github.com/hoholidayx/pi-dots/blob/a99950e2502042063b38ca2464e40846d3554f87/docs/dot-adapter.md#a2b-独立-http-服务) 重新取得环境，进入 `/dot`，待状态变为 `ready` 后在单聊执行 `/dots bind`。
+2026-12-23 本机 `127.0.0.1:8787` 升级为 [pi-dots Server `1c83f82`](https://github.com/hoholidayx/pi-dots/commit/1c83f82c76a650442e43b607bce0ddb165ddc51b)，托管 [Codex `e0856a3`](https://github.com/hoholidayx/codex/commit/e0856a3d8c58f96b604ed1ac94e4a43662fb2ad0) 自动打开主房间，详见[本机运维](https://github.com/hoholidayx/codex/blob/d6df1c3afd5eccdb55ed332021829964512bdad1/docs/dot-operations.md)。原 Bot 插件配置未动。本轮仅从本机 Server 验收，两条合成消息保留在真实主房间。Chat 返回正确短码，原生图文入队后通过 SSE 收到直接引用并下载 PNG。
+
+在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。托管时可见 `pty`，`/health` 为 `ready` 后可在目标单聊执行 `/dots bind`。未设开机自启。TUI 单独退出后 Server 仍在，状态变为 `disconnected`。恢复托管用 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart`，服务已停止时改用 `start`。每次启动或重启都要指定该变量。回退手动模式时不带该变量执行 `restart`。重启会中断请求和绑定，旧进程未退出时先核对 PID 与 PTY。
 
 回退时先解绑，停用新版扩展，从这次的本机回退副本恢复原扩展与工作区配置，重新加载 Pi 并切回原模型。共享目录仅撤销本次新增的 Provider，保留后续配置变更。
 
