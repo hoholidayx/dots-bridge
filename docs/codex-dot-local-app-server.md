@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。[S1 至 S4](codex-dot-delivery-plan.md#s1-至-s4-常驻-server) 已通过离线验收，S3a、S3b 和 S4 均完成真实主房间抽测。[N4d-1 固定入口与 N4d-2 原文发送](#模型入口与接管)已通过 Pi RPC 离线验收。N4d-3 已完成真实桌面单聊的绑定与文字回信验收，下一步接入图文。
+2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。[S1 至 S4](codex-dot-delivery-plan.md#s1-至-s4-常驻-server) 已通过离线验收，S3a、S3b 和 S4 均完成真实主房间抽测。[N4d-1 固定入口与 N4d-2 原文发送](#模型入口与接管)已通过 Pi RPC 离线验收。N4d-3 已完成真实桌面单聊的绑定与文字回信验收，N4d-4 已通过桌面图文与模拟手机路径验收，手机真机待验。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -275,9 +275,11 @@ Orca 单聊 ── 固定入口 pi-dots ───────→ Plugin（Pi 内
 
 在 `session_start` 查找已有模型，仅对匹配项接管调用。其他扩展已提供原生 Provider、模型目录或调用处理器时跳过。Pi 1.8 合并同名注册，退出时按回调识别本插件的处理器，撤销后恢复其他扩展追加的配置。单独追加显示名不妨碍重载后使用新版处理器。建议使用专用 Provider，同 Provider 同协议的其他模型会经原 `streamSimple` 处理，完整 `stream` 的调用参数可能变化。
 
-N4d-2 共用 `src/pi/turns.ts` 的输入、开轮和分支核对，旧 Bridge 仍由 `src/pi/routing.ts` 处理。新入口 `src/pi/dot-chat.ts` 只向 `/native/messages` 提交绑定的房间 ID、代次和 Orca 本轮受理原文。收到匹配的 202 入队回执即结束 Pi 当前轮。未向模型提供入队状态正文，不等远端答复，不自动补发。
+N4d-2 共用 `src/pi/turns.ts` 的输入、开轮和分支核对，旧 Bridge 仍由 `src/pi/routing.ts` 处理。新入口 `src/pi/dot-chat.ts` 向 `/native/messages` 提交绑定的房间 ID、代次与本轮受理的文字或图片。收到匹配的 202 入队回执即结束 Pi 当前轮。未向模型提供入队状态正文，不等远端答复，不自动补发。
 
 N4d-3 由 `src/pi/dot-room.ts` 提供当前绑定。加载时不订阅，未绑定时在本地拒绝。旧 Bridge 收件箱启用时由旧插件处理绑定命令。插件缺席时 Pi 仍可将请求发到配置地址，由本机 Server 按模型 ID 返回 400。验收时只临时切换 Novia Dot 的插件与 Pi 模型入口，已恢复。
+
+N4d-4 复用 Orca 本轮受理的原路径和 Pi 缩放前的图片序列。桌面选择器可直接引用文件，托管图仍核对认领记录。含临时文件时整组使用 `message.send.paste`。来信按附件顺序取原图，由同会话 `pi-image-mrg` 保存后在一个气泡中展示。取图失败保留文字与占位，同 ID 后续推送不另开气泡。桌面已验证退出 TUI 后原气泡仍可预览。
 
 ### Orca 入口的异步收发
 
@@ -285,7 +287,7 @@ Orca 适配器位于 Plugin 的输入和展示边界，复用 `src/orca/journal.
 
 1. **先绑定，再派发。** 在单聊执行 `/dots bind`，将当前 Pi 会话、分支与前台房间关联，用 SSE 首个 `room` 事件同时确认订阅与前台视图。当前插件实例只保留一个有效绑定，跨进程互斥留到 N4e。未绑定、来源不明或前台已失效时停止本次派发，不回退到标准 Chat。
 2. **入队结束本轮。** 调度器识别“Orca 入口 + Dot 后端”，通过原生发送取得官方 `request_id`，沿用现有异步体验。只等待本次交接结果，不调用等待答复的 `startReply`。明确拒绝显示失败，提交后断开且结果未知显示“入队待确认”，不自动重发。状态行和本人回显均不作为助手回复。
-3. **回信独立接纳。** 事件订阅随绑定存活，早于入队响应的来信也走同一条路径。按稳定消息 ID 去重，Pi 忙时等可安全追加再展示。直接引用通过本人回显和绑定后当前分支的入队记录核对。当前仅接纳文字。无引用的实时来信仅在绑定和来源可确定时作为独立助手消息接纳，不猜测终答。来信本身不启动外部推理。
+3. **回信独立接纳。** 事件订阅随绑定存活，早于入队响应的来信也走同一条路径。按稳定消息 ID 去重，Pi 忙时等可安全追加再展示。直接引用通过本人回显和绑定后当前分支的入队记录核对。文字、纯图和图文均按同一规则接纳。无引用的实时来信仅在绑定和来源可确定时作为独立助手消息接纳，不猜测终答。来信本身不启动外部推理。
 4. **生命周期分离。** 结束当前轮不关闭订阅。切换内部后端不换绑。`/dots unbind`、分支失效或 Plugin 退出停止该目标的接纳，Server 和标准 API 继续运行。停放、断流或切换房间后需要重新绑定。历史快照和旧目标的引用不带进新分支。
 
 ### Server 的原生接口
@@ -295,7 +297,7 @@ Orca 适配器位于 Plugin 的输入和展示边界，复用 `src/orca/journal.
 | `GET /native/room` | 查询当前房间、代次与可用状态 |
 | `POST /native/messages` | 传 `room_id`、`generation` 和本轮 `text` 或有序本机图片路径 `images`，可带 `reply_to`。临时图用 `paste: true` 交接。TUI 入队后返回 202 和 `request_id` |
 | `GET /native/events` | SSE 的 `room` 事件给出当前状态与视图变化，`messages` 区分本人回显和实时来信。标准 Chat 保持非流式 |
-| `GET /native/files/{id}` | 查询参数传来信的 `room_id` 和 `generation`，按附件 ID 取图片原始字节。后续交由 Plugin 写入会话媒体 |
+| `GET /native/files/{id}` | 查询参数传来信的 `room_id` 和 `generation`，按附件 ID 取图片原始字节。Plugin 通过同会话的 `saveReply` 保存原件 |
 
 Server 独占一对 Hook socket 和一个 `adapter.events` 读取循环，[S3a 原生订阅](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3a-原生文字与事件)与标准调用共享事件流。[S4 分流](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s4-双入口分流)复用入队 ID、本人回显和直接引用。已识别的标准回信从 SSE 省略，包括取消或超时后的迟到回复。Plugin 只从 `incoming` 取来信并核对绑定。推送时引用目标尚未确认、ID 冲突或标准等待期间的无引用消息单列为 `unattributed`，不自动写入 Pi。断流后重新订阅只取得当前状态，不补投历史。
 
@@ -453,7 +455,7 @@ codex-dot app-server
 | --- | --- |
 | TUI Hook H1–H3 | 结构化快照 → 来源与生命周期 → 可选的文字和图片能力。全程可脱离 Pi |
 | pi-dots Server | S1 已完成 OpenAI API 分层，S2 已通过合成 TUI 重接验收。S3a 完成原生文字与事件离线验收及实房抽测。[S3b 图片与引用](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3b-原生图片与引用)已通过实验 TUI 回环及真实主房间抽测。临时双图入队后删除源文件，收到的 PNG 左蓝右红，顺序正确。S4 已通过 SDK 与实验 TUI 的回环验收。真实主房间并发同文两条，SDK 与 SSE 各收到对应的直接引用 |
-| pi-dots Plugin | N4d-1、N4d-2 已通过固定入口与合成绑定文字发送验收。N4d-3 至 N4f 验收 Orca 异步单聊与跨轮共享，N5 再扩展静默调度。N4g 的 PTY 管理由 Server 承担 |
+| pi-dots Plugin | N4d-1 至 N4d-4 已验证桌面异步图文，手机真机待验。N4d-5 至 N4f 验收单聊联调与跨轮共享，N5 再扩展静默调度。N4g 的 PTY 管理由 Server 承担 |
 | 共存与实机 N6 | 临时目录中验证故障和回退。真实账号按已完成的能力分别验收，报告区分原版、Hook 与 Pi |
 
 ### 多客户端共存验证计划
