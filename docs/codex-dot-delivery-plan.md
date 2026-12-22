@@ -1,6 +1,6 @@
 # Codex Dot 分段交付与独立验收
 
-2026-12-22 · [架构与边界](codex-dot-local-app-server.md) · N4a 至 N4c 独立 Dot 适配器已通过回环和真实主房间验收，覆盖文字、引用、单图、双图及按需取图。H2 事件通道保持单向，控制 v2 发送只返回入队 ID。测试用 PTY 驱动真实 CLI，产品仍由用户在终端启动。下一步先做 [A1a 回复关联](#adapter-api-交付顺序)。
+2026-12-22 · [架构与边界](codex-dot-local-app-server.md) · N4a 至 N4c 独立 Dot 适配器已通过回环和真实主房间验收，覆盖文字、引用、单图、双图及按需取图。H2 事件通道保持单向，控制 v2 发送只返回入队 ID。产品仍由用户在终端启动。A1a 直接引用关联通过合成事件验收，下一步做 [A1b 普通问答与结束条件](#adapter-api-交付顺序)。
 
 ## 怎样分批交付
 
@@ -125,7 +125,7 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 
 ### Adapter API 交付顺序
 
-[兼容层](codex-dot-local-app-server.md#dot-adapter-的-openai-兼容入口)归入 Dot Adapter。先沿用 N4a 至 N4c 的双通道和手动启动的 TUI。每个连接只读一次 `observe()` 事件流，调用等待和原生来信共享这批事件。继续由官方 TUI 同步、发送和重试。以下均为待开发项。
+[兼容层](codex-dot-local-app-server.md#dot-adapter-的-openai-兼容入口)归入 Dot Adapter。沿用 N4a 至 N4c 的双通道和手动启动的 TUI。每个连接只消费一次 `adapter.events` 事件流，调用等待和原生来信共享这批事件。继续由官方 TUI 同步、发送和重试。当前只实现了 A1a 的原生关联，尚无 HTTP 服务。
 
 | 优先级 | 阶段 | 独立验收 |
 | --- | --- | --- |
@@ -232,4 +232,5 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 - **H3c-2 长请求修订**　2026-12-22，Codex [`69132d1`](https://github.com/hoholidayx/codex/commit/69132d123ddee1084e76264693a28cb68b89d48b)，`codex-dot-hook-h3c2` 已更新至 arm64 UUID `8EFC3E5E-46EE-3A58-8051-60F511C98D5F`。移除控制请求行长上限。4187 字节请求在初验版断开，修订版按序上传 10 张，完整提交一次，原连接仍可查询。修订版 Dot 专项 97/97，完整 TUI 7263 通过、10 跳过。常规七组和收发图 PTY 专项均通过。详见[图像和运行方式](codex-dot-local-app-server.md#图像和运行方式)。
 - **N4a 至 N4c**　2026-12-22，pi-dots `b45a562`、`5bfa8c9`、`4aef279`。适配器专项 10 项、单测 159 项（含专项）、集成测试 70 项均通过。类型检查、打包预检和真实 CLI 回环联测通过。未改 Codex Hook、Pi 或 Orca 入口。
 - **N6b 独立适配器实测**　H3c-2 修订版连接真实主房间。首屏 20 条历史未计入新来信。文字、纯图、带引用的双图各提交一次，首条回复分别耗时 3.499、11.556、21.311 秒。Dot 按顺序读对三张图的数字及色块，末轮先回文字再回图片。按 ID 取回并查看了回图，停放后文件释放，恢复后未重复提交。详见 [pi-dots 验收记录](https://github.com/hoholidayx/pi-dots/blob/4aef279443b891f1573dd28394acb4b32eacde10/docs/dot-adapter.md)。
-- **后续**　先验证 A1 的回复归属和 A2 的文字接口，再用 N4d 核对 Pi 与 Orca 单聊的本轮输入和图文展示。多客户端共存、登录续期与插件回退仍待独立验收。
+- **A1a**　2026-12-22，pi-dots [`ab20d7e`](https://github.com/hoholidayx/pi-dots/commit/ab20d7e1adee91fd6505a513b7e18c29e438ad6a) 在当前视图增加可选的 `sendForReply`。用两条临时 Unix socket 重放合成控制与事件帧，覆盖入队与回显乱序、入队确认前回显离开视图、早到引用、同文交错、请求 ID 复用、历史重放、换代和取消。每次等待只取第一条可关联的来信，原事件流仍可读。适配器专项 16/16 连续十轮通过，类型检查、166 项单测、71 项集成测试和打包预检通过。未连接真实房间，未改 Codex Hook、Pi 插件入口或 Bridge 服务。
+- **后续**　先验证 A1b 的无引用问答与结束条件和 A2 的文字接口，再用 N4d 核对 Pi 与 Orca 单聊的本轮输入和图文展示。多客户端共存、登录续期与插件回退仍待独立验收。
