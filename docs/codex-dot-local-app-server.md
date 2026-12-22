@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。S1 已通过离线验收。下一步验证 [TUI 重新接入与双入口共存](codex-dot-delivery-plan.md#s1-至-s4-常驻-server)，再接入 Pi 与 Orca 单聊。
+2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。S1 分层与 S2 手动重新接入已通过离线验收。下一步开发[原生接口并验证双入口共存](codex-dot-delivery-plan.md#s1-至-s4-常驻-server)，再接入 Pi 与 Orca 单聊。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -236,7 +236,7 @@ Codex [`536a4b5`](https://github.com/hoholidayx/codex/commit/536a4b5f2b2b437a430
 
 ## Pi 调度与共享上下文
 
-**S1 已分层，原生 HTTP 和 Plugin 待接入。** pi-dots 的 `src/adapters/dots/` 保留原生收发与回复关联，`src/server/` 管理 HTTP 和服务进程，`src/server/openai/` 负责 Chat 与 Images 转换。下图为接入 Plugin 后的目标。先接 Dot 一个后端，继续独立于 Dots Bridge。
+**Server 已分层并支持手动换接 TUI，原生 HTTP 和 Plugin 待接入。** pi-dots 的 `src/adapters/dots/` 保留原生收发与回复关联，`src/server/` 管理 HTTP 和服务进程，`src/server/openai/` 负责 Chat 与 Images 转换。下图为接入 Plugin 后的目标。先接 Dot 一个后端，继续独立于 Dots Bridge。
 
 ```text
 CC Switch ── 配置 Pi 模型目录与地址 ──→ Pi
@@ -297,7 +297,11 @@ Server 独占一对 Hook socket 和一个 `adapter.events` 读取循环，向标
 
 **A2a 进程内调用和 A2b 本机 HTTP 共用非流式文字转换。** `chat.ts` 的 `chatCompletion(adapter, room, body, signal)` 接受模型 `dots`，返回 `{ status, body }`。宿主传入前台房间与 `AbortSignal`，并持续消费原生事件。兼容层通过 `startReply` 取得可立即取消的等待，复用 `sendForReply` 的入队和直接引用关联逻辑。普通 `send` 仍只返回入队结果。
 
-在 pi-dots 目录运行 `npm run dots:http -- start`，默认只监听 `127.0.0.1:8787`，由用户将 `env` 子命令输出交给一次手动启动的实验 TUI。`status` 和 `GET /health` 区分等待前台、可用和断开。重启服务后重新取得连接路径并启动新 TUI。详见 [启动、状态与回退](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#a2b-独立-http-服务)。独立进程无需 Pi、Orca journal、CC Switch、图片插件或 VPS，仍需有登录的实验 TUI 打开前台房间。导入模块、扩展加载与模型目录探测都不启动监听、不发消息。
+在 pi-dots 目录运行 `npm run dots:http -- start`，默认只监听 `127.0.0.1:8787`。多个 HTTP 客户端可共享 Server，每份 `env` 只供一个实验 TUI 使用，以免两个进程分别占用控制和事件通道。
+
+更换 TUI 时退出旧 TUI，等 `status` 显示 `disconnected`，再运行 `npm run --silent dots:http -- env` 取得新路径并启动新 TUI。Server 保留 PID 和端口，旧等待以 503 结束，新首屏只建基线。显式 `restart` 会替换 Server 进程，客户端应使用新连接检查 `GET /health`。详见 [启动、状态与回退](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#a2b-独立-http-服务)。
+
+独立进程无需 Pi、Orca journal、CC Switch、图片插件或 VPS，仍需有登录的实验 TUI 打开前台房间。导入模块、扩展加载与模型目录探测都不启动监听、不发消息。
 
 - A2a 的进程内调用保留为独立调用和测试能力。S1 已将 OpenAI 协议转换上移到 Server。后续 Plugin 通过 Server 的原生接口收发，不在 Pi 进程内再次调用 `listenDots()`。
 
@@ -442,7 +446,7 @@ codex-dot app-server
 | 工作 | 可停下验收的成果 |
 | --- | --- |
 | TUI Hook H1–H3 | 结构化快照 → 来源与生命周期 → 可选的文字和图片能力。全程可脱离 Pi |
-| pi-dots Server | S1 已完成 OpenAI API 分层。S2–S4 将验证 TUI 重新接入、原生事件和双入口共用连接 |
+| pi-dots Server | S1 已完成 OpenAI API 分层，S2 已通过合成 TUI 重接验收。S3–S4 将验证原生收发和双入口共用连接 |
 | pi-dots Plugin | N4d–f 验收固定入口、Orca 异步单聊与跨轮共享，N5 再扩展静默调度。N4g 的 PTY 管理由 Server 承担 |
 | 共存与实机 N6 | 临时目录中验证故障和回退。真实账号按已完成的能力分别验收，报告区分原版、Hook 与 Pi |
 
