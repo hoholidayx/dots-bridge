@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。S1 至 S3b 已通过离线验收，S3a 和 S3b 均完成真实主房间抽测。下一步验证[双入口共存与消息归属](codex-dot-delivery-plan.md#s1-至-s4-常驻-server)，再接入 Pi 与 Orca 单聊。
+2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#server-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。[S1 至 S4](codex-dot-delivery-plan.md#s1-至-s4-常驻-server) 已通过离线验收，S3a、S3b 和 S4 均完成真实主房间抽测。下一步验证 Plugin 接管固定模型入口，再接入 Pi 与 Orca 单聊。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -291,7 +291,7 @@ Orca 适配器位于 Plugin 的输入和展示边界，复用 `src/orca/journal.
 | `GET /native/events` | SSE 的 `room` 事件给出当前状态与视图变化，`messages` 区分本人回显和实时来信。标准 Chat 保持非流式 |
 | `GET /native/files/{id}` | 查询参数传来信的 `room_id` 和 `generation`，按附件 ID 取图片原始字节。后续交由 Plugin 写入会话媒体 |
 
-Server 独占一对 Hook socket 和一个 `adapter.events` 读取循环，[S3a 原生订阅](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3a-原生文字与事件)与标准调用共享事件流。当前订阅也会看到标准 API 的回显和回信。S4 再依靠本人回显和直接引用识别标准 API 的回信，即使该 HTTP 请求已取消或超时，也不能把可识别的迟到结果再投递给 Orca。并发时无法区分来源的来信保留在原生视图，不自动写入 Pi。断流后重新订阅只取得当前状态，不补投历史。
+Server 独占一对 Hook socket 和一个 `adapter.events` 读取循环，[S3a 原生订阅](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3a-原生文字与事件)与标准调用共享事件流。[S4 分流](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s4-双入口分流)复用入队 ID、本人回显和直接引用。已识别的标准回信从 SSE 省略，包括取消或超时后的迟到回复。Plugin 只从 `incoming` 取来信并核对绑定。推送时引用目标尚未确认、ID 冲突或标准等待期间的无引用消息单列为 `unattributed`，不自动写入 Pi。断流后重新订阅只取得当前状态，不补投历史。
 
 ### Server 的 OpenAI 兼容入口
 
@@ -308,7 +308,7 @@ Server 独占一对 Hook socket 和一个 `adapter.events` 读取循环，[S3a �
 - `GET /v1/models` 列出 `dots` 和 `dots-image`，`POST /v1/chat/completions` 支持非流式文字。请求头到达时记录当前前台视图。读完正文后若已停放再恢复，即使房间和代次相同也不投递。只提取末项 `user.content` 的字符串或 `text`、`input_text` 文字段，按序直接拼接。混入其他段时整轮拒绝，忽略历史、system、工具定义、元数据及以前的工具结果。末项是工具续轮或没有可用输入时直接报错，禁止倒查旧 user。Plugin 接管的 Orca 单聊走原生派发。外部调用方自己提供本轮输入，API 无法从拼接后的 prompt 还原 Orca 原文。
 - 共用 `send`、`selfEcho` 和 `incoming`。入队 ID 只表示受理。官方重试可能沿用同一 `request_id`，每次本地调用独立等待。按房间、代次和请求 ID 找到本人消息后，来信的 `reply_to` 指向该消息时才有直接关联。等待期间若同一请求 ID 对应两个不同的本人消息 ID，或多个调用无法区分，则停止归属，来信保留为独立事件。同一 Hook 连接以房间和请求 ID 识别重试，停放不会抹去已用 ID。跳号后收到恢复帧视为前台中断，普通跳号只重建消息基线。首屏、恢复和补齐中的消息不作为新回复。早到的本人回显离开快照后，仅供当时已发出的调用匹配。重复快照不会把它分给后发调用。
 - 匹配到直接引用时，适配器等当时仍在途的发送核对请求 ID。取消只结束本次等待，已派发命令的迟到回执仍参与核对。重叠调用可能等到自己的期限。重复 ID 导致归属冲突时，仍在等待的 HTTP 调用返回 503，原生来信保留。匹配后新发的命令不参与该次核对。
-- **A2 首版只认直接引用。** [A1b 的七轮回环对照](codex-dot-delivery-plan.md#单段验收记录)中，即使只有一个请求在等待，取下一条来信仍有三次误配。只认直接引用没有误配，但漏掉两次无引用答复。真实主房间也观察到无引用文字只进入事件流，取消后到达的直接引用仍可读取。普通文字和纯图都可能缺少 `reply_to`，同步调用可能因此超时。后续 Pi 单聊从原生事件读取这些消息。
+- **A2 首版只认直接引用。** [A1b 的七轮回环对照](codex-dot-delivery-plan.md#单段验收记录)中，即使只有一个请求在等待，取下一条来信仍有三次误配。只认直接引用没有误配，但漏掉两次无引用答复。真实主房间也观察到无引用文字只进入事件流，取消后到达的直接引用仍可读取。普通文字和纯图都可能缺少 `reply_to`，同步调用可能因此超时。S4 在标准等待期间把此类无引用消息保留在 `unattributed`。等待结束后的无引用答复与主动来信在协议上无法区分。
 - 不支持的输入返回 400，零投递。Chat 的首条直接引用只有图片或无有效文字时返回 502，图文只取文字。无前台房间、通道断开、发送失败或归属冲突返回 503。入队或回复等待超时返回 504。进程内主动取消抛出取消原因。HTTP 在读完请求后开始计时，默认 60 秒，客户端断开会取消本地等待。502、503、504 响应带 `x-should-retry: false`。调用方仍可设置 `maxRetries: 0` 避免连接错误触发重发。取消只释放本次等待，已发送内容不重投，迟到的控制响应仍按序读取。首版不实现 Responses。
 - **A3a 图片生成**　`POST /v1/images/generations` 只派发 `prompt` 原文。生图和编辑共用 `sharp`，解码器加载失败时在派发前返回 503 `image_decoder_unavailable`。复用 A1 的直接引用匹配，收到文字或明确的非图附件后继续等图。同一帧按展示顺序取第一条含图的直接引用，按附件 ID 去重，同条多图返回 502。后续独立消息留在事件流。按 ID 调用 Hook 下载，确认是可解码的静态 PNG 后返回 `{created, data: [{b64_json}]}`，不返回路径或文字。到期仅有关联文字或非图附件返回 502，无关联回复或下载超时返回 504。下载期间收到前台失效事件立即返回 503，迟到的控制响应仍按序消费。独立服务不读写 Pi 的媒体目录。
 - **A3b 图片编辑**　`POST /v1/images/edits` 按[迁移清单](codex-dot-delivery-plan.md#a3-图片接口迁移)读取 multipart，非法 UTF-8 文本或与文件内容不符的明确 MIME 声明返回 400。未声明类型时按图片内容识别。有序参考图与提示一起交给 `message.send.paste`。控制响应或连接结束后释放 API 暂存文件，取消 HTTP 等待不提前释放。官方 `PastedImages` 持有供上传和手动重试的副本。按本人回显的附件 ID 排除原图。候选图早到时等同一条回显补齐参考图 ID，到期仍缺 ID 返回 502 `image_invalid`。新增结果沿用生图规则。旧版 TUI 缺少交接能力时返回 503，不重发。Chat 识图输入与 Chat 流式响应单独排期。
@@ -446,7 +446,7 @@ codex-dot app-server
 | 工作 | 可停下验收的成果 |
 | --- | --- |
 | TUI Hook H1–H3 | 结构化快照 → 来源与生命周期 → 可选的文字和图片能力。全程可脱离 Pi |
-| pi-dots Server | S1 已完成 OpenAI API 分层，S2 已通过合成 TUI 重接验收。S3a 完成原生文字与事件离线验收及实房抽测。[S3b 图片与引用](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3b-原生图片与引用)已通过实验 TUI 回环及真实主房间抽测。临时双图入队后删除源文件，收到的 PNG 左蓝右红，顺序正确。S4 将验证双入口分流 |
+| pi-dots Server | S1 已完成 OpenAI API 分层，S2 已通过合成 TUI 重接验收。S3a 完成原生文字与事件离线验收及实房抽测。[S3b 图片与引用](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3b-原生图片与引用)已通过实验 TUI 回环及真实主房间抽测。临时双图入队后删除源文件，收到的 PNG 左蓝右红，顺序正确。S4 已通过 SDK 与实验 TUI 的回环验收。真实主房间并发同文两条，SDK 与 SSE 各收到对应的直接引用 |
 | pi-dots Plugin | N4d–f 验收固定入口、Orca 异步单聊与跨轮共享，N5 再扩展静默调度。N4g 的 PTY 管理由 Server 承担 |
 | 共存与实机 N6 | 临时目录中验证故障和回退。真实账号按已完成的能力分别验收，报告区分原版、Hook 与 Pi |
 
