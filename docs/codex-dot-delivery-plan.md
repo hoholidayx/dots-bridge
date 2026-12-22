@@ -4,7 +4,7 @@
 
 **[S1 至 S4](#s1-至-s4-常驻-server) 已通过离线验收，S3a、S3b 和 S4 均完成真实主房间抽测。[N4d-1 固定入口与 N4d-2 原文发送](#n4d-图文单聊)已通过离线验收。[N4d-3 绑定与回信](#n4d-图文单聊)已完成回环与真实桌面文字验收。** N4d-4 已验证桌面图文和模拟手机路径，手机真机另验。N4d-5 已通过 Pi RPC 和真实 Orca 验收 Bot 联调，房间使用本机模拟。CC Switch 管理固定入口，后端选择留在 Pi。Orca 走 Dot 默认异步，入队即结束当前轮。N4e 已通过双进程验收和 [Novia Dot 部署复验](https://github.com/hoholidayx/pi-dots/blob/8c93fcd8bba6d3535a68552e3d5d49e5efb01283/docs/dot-adapter.md#n4e-桌面部署复验)。
 
-**一期只打通 Dot 独立运行。** 下一步 N4g，让本机 Server 和自编译 TUI 脱离 Pi、Orca 和启动终端独立收发。Dot 远端继续维护自己的上下文。二期再做 Pi 跨轮共享和多后端调度。
+**一期只打通 Dot 独立运行。** N4g 已用真实自编译 TUI 和回环房间验证脱离 Pi、Orca 和启动终端独立收发，现有 8787 部署仍为手动模式。Dot 远端继续维护自己的上下文。二期再做 Pi 跨轮共享和多后端调度。
 
 ## Codex 问题归属与修复范围
 
@@ -203,7 +203,7 @@ S1 只搬移职责。S2–S4 使用合成 socket、临时回环和 SDK 分别验
 | N4d 会话图片 | 已安装的 pi-image-mrg 通过 `pi-image-mrg:resolve-v1` 提供 `storeUpload`、`saveReply` 和历史图片处理。Pi 另有 `ProviderConfig.images` 和 `generateImages` 供图片模型使用 | 单聊保留受管路径或占位。Pi 图片模型接口传图片块，按需接入，避免把 Base64 引入单聊历史 |
 | N4e 主动推送 | 官方 TUI 维护实时订阅、漏推补齐、分页、重连与回执。Pi 提供 `registerCommand`、`session_start`、`session_before_switch`、`session_before_fork`、`session_tree` 和 `session_shutdown`。现有 `src/pi/push.ts` 已注册 `/dots` | 复用命令入口，绑定仅指向一个会话和分支。区分首屏、失活、换绑与迟到事件。Hook 快照可能合并，不承诺离线补投 |
 | 二期 N5a–c 共享 | Pi 管理分支、模型切换与会话历史。显式 `sendMessage(..., {triggerTurn: false})` 在流式轮次结束后追加，`appendEntry` 可存扩展状态 | 实测 Pi 的 `convertToLlm` 对可见与隐藏的 custom 消息都生成 user。先验证助手角色、去重、压缩和重载，再谈共享。N5a/b 复用 N4d 的输入与结果测试 |
-| N4g、N6 运行 | 沿用官方交互式 TUI 的登录、房间选择和生命周期。已有 WorkSSD 独立构建、回环 PTY 对照和 HTTP 管理脚本 | 现有脚本只管理 HTTP。先手动启动 TUI，N4g 由 Server 管理独立 PTY、Home 与退出清理。多客户端、真实续期和强制退出恢复单独验证 |
+| N4g、N6 运行 | 沿用官方交互式 TUI 的登录、房间选择和生命周期。已有 WorkSSD 独立构建、回环 PTY 对照和 HTTP 管理脚本 | 管理脚本保留手动模式，N4g 由 Server 按需管理独立 PTY、Home 与退出清理。多客户端、真实续期和强制退出恢复单独验证 |
 | N5d/e 调度 | 沿用 N4 的原生事件和会话媒体。由 Plugin 在固定入口下选择实际后端 | 同轮并发汇合、串行依赖和结果归属仍由调度层决定，单后端阶段不提前实现 |
 
 ### 第二里程碑 · Pi 与 Orca 单聊
@@ -229,7 +229,7 @@ N4d-2 用合成绑定隔离验证发送。N4d-3 由当前插件实例持有一�
 | 阶段 | 实现范围 | 通过标准 |
 | --- | --- | --- |
 | **N4e 绑定生命周期（离线和桌面复验通过）** | 同一 Server 以 SSE 连接协调唯一绑定，Plugin 管理 Pi 会话和分支归属 | 停放、断线、换绑、回退和重载不串会话。内部切换后端不解绑，Plugin 退出不影响 Server。未绑定期间不自动补投 |
-| N4g 运行与回退 | 由 Server 管理自编译 TUI 的独立 PTY、Home、启停与回退 | 无 Pi 和 Orca 时也能开房、收发。停止托管时释放本次资源，手动 TUI 和官方客户端仍可用 |
+| **N4g 运行与回退（回环通过）** | 由 Server 管理自编译 TUI 的独立 PTY、Home、启停与回退 | 无 Pi 和 Orca 时也能开房、收发。停止托管时释放本次资源，手动 TUI 和官方客户端仍可用 |
 
 **N4g 最短链路**　沿用服务管理命令和当前双 socket。显式启动托管时复用官方 `/dot` 开房流程，终端只承载界面。启动不发送消息，不解析屏幕，不模拟按键派发。`ready` 仍以 Hook 前台视图为准。退出不自动重投或拉起，保留手动接入。用隔离 Home、合成登录和回环房间验证真实 TUI、HTTP 收发、重复启动、停止、重启、断开和回退。真实账号验收另列。
 
@@ -336,4 +336,6 @@ N4d-2 用合成绑定隔离验证发送。N4d-3 由当前插件实例持有一�
 - **N4d-4 图文**　2026-12-22，pi-dots [`18ec709`](https://github.com/hoholidayx/pi-dots/commit/18ec709d693edb96fb717aac0601d1af33008242)。复用受理记录、TUI 原路径及粘贴、Server 原件下载、同会话图片插件和助手气泡。桌面选择器直接记录原路径，首测本地拒绝，支持该路径后 Novia Dot 验收单聊的单图、双图、图文三轮各入队一次。第三轮得到图文回复，退出 TUI 后仍可在 Orca 打开。回环另验模拟手机临时文件、托管五图、错序拒发、缺图占位和停放后读取。相同消息 ID 不重复展示，已显示的占位不原地改写。已恢复验收配置，未部署。
 - **N4d-5 单聊联调**　2026-12-22，pi-dots [`9bf6b76`](https://github.com/hoholidayx/pi-dots/commit/9bf6b76ec4b2dcee5e59f4e0313b0e00e24d9e66)。双图输入后连续展示五条直接回复，五次本地请求均为零图片块。真实 Pi RPC 分别验证两种插件加载顺序、重载、普通模型续聊、手动压缩或分支摘要、显式 `read` 与新图输入，另测 pi-image-generation 的投递与 Provider 恢复。Novia Dot 桌面实机接本机模拟房间，五条助手气泡按序展示，第二条回图可打开。已解绑并恢复配置，本阶段无远端投递。详见 [pi-dots 验收记录](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#n4d-5-单聊联调验收)。
 - **N4e 绑定生命周期**　2026-12-22，pi-dots [`a99950e`](https://github.com/hoholidayx/pi-dots/commit/a99950e2502042063b38ca2464e40846d3554f87)。两个独立 Pi RPC 进程连接同一回环 Server 和模拟房间。先绑定的会话保留接收权，第二个会话收到占用提示。切换模型保留绑定，分支回退、新建会话、重载和退出均释放绑定。重载后再次绑定，发送与直接回信各一次。另测停放、同房恢复、旧请求迟到、断流、普通观察与标准 Chat。Pi 默认配置下静默 310 秒后原订阅仍可接收。A 解绑后模拟清空 TUI 缓存，向 B 重推 A 期间、空窗期间和新绑定期间的三条消息，B 只显示新消息。110 项专项连续三轮通过，236 项单测和 85 项集成测试均通过。见 [pi-dots 验收记录](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#n4e-绑定生命周期验收)。
-- **后续**　一期下一阶段为 N4g 独立运行，跨轮共享并入二期 N5b，手机真机另验。多客户端共存、登录续期与插件回退仍待独立验收。
+- **N4g 独立运行**　2026-12-23，pi-dots `1c83f82`、Codex `e0856a3`。隔离端口运行 macOS Server，系统 Expect 持有 PTY。真实自编译 TUI 在合成账号和回环房间中自动开房，验证标准 Chat 直接引用、原生发图、SSE 来图与下载。重复启动未增加实例，重启释放旧进程与临时目录。TUI 单独退出后 Server 保留，取消托管可回到手动模式。未切换现有服务、未连接真实账号。
+- **N4g 启停回归**　pi-dots `tests/dots-service.integration.ts` 用合成 TUI 验证启动前缺少目录或程序、提前退出、控制握手超时均报错。暂停 Expect 后重启失败，旧归属记录保留，恢复退出前不能启动第二组。类型检查、单测 236 项、集成 88 项和打包预检通过。Codex 复用已构建产物，Dot 专项 97 项、常规七组 PTY、`--primary`、`--images`、`--upload` 均通过。上面的真实 TUI 组合联测为一次性验证。
+- **后续**　一期待单独验证托管模式的真实主房间和本机共存。跨轮共享并入二期 N5b，手机真机另验。多客户端共存、登录续期与插件回退仍待独立验收。

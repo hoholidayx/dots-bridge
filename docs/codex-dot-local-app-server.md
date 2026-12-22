@@ -130,7 +130,7 @@ H3c-1 复用 `HookSend`，改为传入由官方 `create_initial_user_message` �
 
 ### 启用与输出
 
-接收方先在当前用户私有目录监听 Unix stream socket。仅为实验 TUI 设置绝对路径 `CODEX_DOT_HOOK_SOCKET`。保持官方 `tui_dots` 开关，手动打开房间。首次前台房间进入 `Presented` 后才尝试连接。未配置及相对路径关闭输出。接收失败或断开时不重试，不影响交互。重启实验 TUI 可重新连接。避免在全局 shell 环境或 Orca Provider 中设置该变量。
+接收方先在当前用户私有目录监听 Unix stream socket。仅为实验 TUI 设置绝对路径 `CODEX_DOT_HOOK_SOCKET`。保持官方 `tui_dots` 开关，手动模式由用户打开房间。托管模式由受管进程按下文开房。首次前台房间进入 `Presented` 后才尝试连接。未配置及相对路径关闭输出。接收失败或断开时不重试，不影响交互。重启实验 TUI 可重新连接。避免在全局 shell 环境或 Orca Provider 中设置该变量。
 
 H2 每行一个 UTF-8 JSON 对象，共有字段为 `version=2`、`event`、`sequence`、`generation`、`origin`。仅识别 H1 的接收端应继续使用 H1。
 
@@ -224,7 +224,9 @@ pi-dots 独立适配器
 - **长请求**　H3c-2 修订版 `69132d1` 已移除控制通道的 4096 字节行长上限。2026-12-22 用 1000 个汉字和 10 条各 100 字节的图片路径构造 4187 字节请求。初验版收到 EOF，未提交。修订版跨 UTF-8 字符和原行长边界分段接收，10 张图按序上传，提交一条完整消息。本人回显与两次后续查询均正常。接收长行时内存用量随本行长度增长，处理后释放。
 - 发送和下载都使用现有 TUI。接收端需要并行读取 H2 和控制响应。保留现有写入时限的用途是释放卡住的本地连接，不能用它判断 Dot 回复超时。
 
-手动模式保留可见终端。一期 N4g 由 Server 显式托管实验 TUI，使用独立 Home 和 PTY，复用官方开房流程，PTY 只承载官方界面，业务交互走两个 socket。模拟按键仅用于验收。Orca 原生 Chat 仍是独立备选。
+手动模式保留可见终端。一期 N4g 由 Server 显式托管实验 TUI，使用独立 Home 和 PTY，复用官方开房流程，PTY 只承载官方界面，业务交互走两个 socket。macOS Server 启动时指定 `DOTS_TUI_ROOT` 才启用托管。系统 Expect 持有 PTY，Server 给该次实验 TUI 设置 `CODEX_DOT_OPEN_PRIMARY=1`，TUI 首次启动建立会话后派发与 `/dot` 相同的官方开房事件。模拟按键仅用于验收。Orca 原生 Chat 仍是独立备选。
+
+托管启动沿用 Hook 的控制握手，远端房间另看 `ready`。退出时保留进程归属记录，等 Expect 收回 TUI 才清理。退出超时会阻止启动第二组。操作步骤见 [Codex Dot 本机运维](https://github.com/hoholidayx/codex/blob/codex-dot/docs/dot-operations.md)。
 
 ### 临时图片交接
 
@@ -261,7 +263,7 @@ Orca 单聊 ── 固定入口 pi-dots ───────→ Plugin（Pi 内
 | pi-image-mrg | 管理 Pi 会话媒体、上传预览、回复原件、按轮加载和清理 |
 | Server | 顶层提供 OpenAI API 和原生消息与事件接口。按调用指定的后端转发，管理连接、分发事件和按需取图。不读取 Orca journal 或 Pi 历史 |
 | Dot Adapter | 复用 Hook 的房间、发送、回显、直接引用关联和附件能力。无 HTTP 路由、模型目录或 Pi 会话逻辑 |
-| 自编译 TUI | 沿用官方登录、房间同步、收发和预览。先手动启动，独立 PTY 托管归 Server |
+| 自编译 TUI | 沿用官方登录、房间同步、收发和预览。支持手动启动或由 Server 显式托管独立 PTY |
 
 ### 模型入口与接管
 
@@ -458,7 +460,7 @@ codex-dot app-server
 | --- | --- |
 | TUI Hook H1–H3 | 结构化快照 → 来源与生命周期 → 可选的文字和图片能力。全程可脱离 Pi |
 | pi-dots Server | S1 已完成 OpenAI API 分层，S2 已通过合成 TUI 重接验收。S3a 完成原生文字与事件离线验收及实房抽测。[S3b 图片与引用](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#s3b-原生图片与引用)已通过实验 TUI 回环及真实主房间抽测。临时双图入队后删除源文件，收到的 PNG 左蓝右红，顺序正确。S4 已通过 SDK 与实验 TUI 的回环验收。真实主房间并发同文两条，SDK 与 SSE 各收到对应的直接引用 |
-| pi-dots Plugin | N4d-1 至 N4d-5 已验证桌面异步图文与连续展示，手机真机另验。N4e 已通过跨进程绑定和桌面复验。一期以 N4g 的 Server 独立运行收尾。原 N4f 剩余的 Pi 历史恢复验收并入二期 N5b，静默调度也留在二期。Dot 的上下文始终由远端维护 |
+| pi-dots Plugin | N4d-1 至 N4d-5 已验证桌面异步图文与连续展示，手机真机另验。N4e 已通过跨进程绑定和桌面复验。一期 N4g 已通过 Server 和真实 TUI 回环联测，托管模式未部署。原 N4f 剩余的 Pi 历史恢复验收并入二期 N5b，静默调度也留在二期。Dot 的上下文始终由远端维护 |
 | 共存与实机 N6 | 临时目录中验证故障和回退。真实账号按已完成的能力分别验收，报告区分原版、Hook 与 Pi |
 
 ### 多客户端共存验证计划
