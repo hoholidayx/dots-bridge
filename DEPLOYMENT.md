@@ -2,6 +2,16 @@
 
 本页记录 Novia 的阿里云 VPS 部署拓扑、Pi 接入、分层验收和恢复步骤。示例中的主机、证书路径和回调 URL 使用实际部署值。
 
+## Novia Dot 验收单聊（2026-12-22）
+
+仅此 Bot 换用 [pi-dots `a99950e`](https://github.com/hoholidayx/pi-dots/commit/a99950e2502042063b38ca2464e40846d3554f87) 和本机 Server。Pi 共享模型目录新增 `pi-dots/pi-dots`，单聊选中 **Pi Dots**。旧 Bridge 收件配置已移出此 Bot。VPS、NAS、CC Switch 和其他 Bot 配置保持原状。若 CC Switch 重写模型目录，先核对该条目。
+
+在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`，同一命令可换用 `start`、`stop`、`restart`。Server 监听 `127.0.0.1:8787`，未设开机自启。实验 TUI 退出后 `/health` 显示 `disconnected`，Server 仍运行。再次使用时按 [TUI 启动步骤](https://github.com/hoholidayx/pi-dots/blob/a99950e2502042063b38ca2464e40846d3554f87/docs/dot-adapter.md#a2b-独立-http-服务) 重新取得环境，进入 `/dot`，待状态变为 `ready` 后在单聊执行 `/dots bind`。
+
+回退时先解绑，停用新版扩展，从这次的本机回退副本恢复原扩展与工作区配置，重新加载 Pi 并切回原模型。共享目录仅撤销本次新增的 Provider，保留后续配置变更。
+
+2026-12-22 桌面复验通过。真实单聊文字和图文各入队一次，各显示一条回信。两轮之间相隔超过 6 分钟，沿用原订阅。手动解绑、重绑和退出实验 TUI 后自动解绑均通过。Server 保留运行，已保存的回图可继续预览。
+
 ## 网络和目录
 
 ```mermaid
