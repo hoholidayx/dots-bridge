@@ -146,14 +146,16 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 
 | 来源 | 迁移到 pi-dots 的部分 | 适配 TUI 时的差异 |
 | --- | --- | --- |
-| [image_prompt 与 edit_input](../src/dots_bridge/connectors/_image_inputs.py) | 以 `dots-image`、`prompt`、单图、非流式为首版，沿用 `size=auto`、`quality=auto`、`output_format=png`、`response_format=b64_json` 的选项约定。生成读 JSON，编辑读 multipart，按表单顺序接收 `image` 或 `image[]` | 在 TypeScript 端复用字段白名单与样例。只发送提示原文和有序参考图，参数不拼进正文。先核对官方上传能力，Bridge 的 R2 限额和哈希不随协议迁入 |
+| [image_prompt 与 edit_input](../src/dots_bridge/connectors/_image_inputs.py) | 以 `dots-image`、`prompt`、每次返回一张结果图（`n=1`）、非流式为首版，沿用 `size=auto`、`quality=auto`、`output_format=png`、`response_format=b64_json` 的选项约定。生成读 JSON，编辑读 multipart，按表单顺序接收 `image` 或 `image[]` | 在 TypeScript 端复用字段白名单与样例。只发送提示原文和有序参考图，参数不拼进正文。编辑允许有序多张输入。Bridge 的请求体、附件和像素预算属于原应用。只沿用官方 TUI 与协议的实际限制，不移植旧限额、哈希或另设客户端上传上限 |
 | [images 与 image_result](../src/dots_bridge/connectors/openai.py) | 复用两条 HTTP 路由、OpenAI 错误结构和 `{created, data: [{b64_json}]}` | 复用 A2b 宿主和唯一事件读取循环。用官方入队 ID、本人回显、直接引用来信关联，按 `file_id` 调用 N4c 的 `download`。无需 Bridge 队列、数据库、授权链接或重投 |
 | [ImageStorage.result 与 _result_png](../src/dots_bridge/connectors/_image_storage.py) | 只取一张新增的结果图，过滤文字和明确的非图片附件。沿用 502 的 `image_missing`、`image_invalid`、`image_count_mismatch` 等错误语义 | 先核实实际文件格式。声明 PNG 时不能将其他字节标作 PNG。只在 HTTP 返回时编码 Base64，不向客户端返回路径、说明文字或 Bridge 查询地址 |
 | [SDK 与附件测试](../tests/test_openai_images.py) | 优先移植生图、编辑、混合附件、无图、多图、输入回传和取消用例 | 将 Bridge 回调夹具改成双 socket 回放和实验 TUI 回环，最后用普通 SDK 真实验收。A2b 文字请求继续跑回归 |
 
-**A3a 先验收关联。** Bridge 有请求终答，TUI 可将文字和图片分条送达。先观察纯图、图文同条、先文字后图三类样本的 `reply_to`。复用 A1 等待，同一请求的首条文字不能提前结束图片等待。只有已关联的结果附件可完成请求。若来图没有稳定关联，记录为未匹配，不使用时间窗口或下一张来图猜测。到期时已有明确关联的文字或非图回复但没有图，返回 502 并说明原因。始终没有关联回复则返回 504。并发、迟到、主动来图及换房不得串单。
+**A3a 先验收关联。** Bridge 有请求终答，TUI 可将文字和图片分条送达。先观察纯图、图文同条、先文字后图三类样本的 `reply_to`。复用 A1 的身份与引用匹配，单独定义 Images 的完成条件。现有 Chat 取首条直接引用，不能原样用来等图。文字、非图附件和输入图不结束等待。若来图没有稳定关联，记录为未匹配，不使用时间窗口或下一张来图猜测。到期时已有明确关联的文字或非图回复但没有图，返回 502 并说明原因。始终没有关联回复则返回 504。并发、迟到、主动来图及换房不得串单。
 
-**A3b 再验收上传。** 复用 H3c 的有序路径发送和 A3a 的取图处理。用单图和双图验证原顺序，拒绝混用字段、缺文件和截断输入，失败不发半份请求。HTTP 取消只结束等待，已入队的文件仍须供官方上传。先验证本人回显、失败草稿与重试何时释放引用，再确定清理时点。检查正常、失败、断开及停止后的临时文件。回退时停用 Images 路由，保留 A2b 和 N4c。
+**结果计数按消息。** TUI 没有跨消息的终答标记。首版取第一条含新增结果图的直接引用，同帧按展示顺序。该条按附件 ID 去重后只允许一张结果图，多张返回 502 `image_count_mismatch`。后续独立消息的图片留在原生事件流，不跨消息累加，也不靠静默期判定结束。分别回放同条双图、两条各一图、同一附件重放、文字后补图和旧请求迟到。
+
+**A3b 再验收上传。** 复用 H3c 的有序路径发送和 A3a 的取图处理。用单图和双图验证原顺序，拒绝混用字段、缺文件和截断输入，失败不发半份请求。HTTP 取消只结束等待，已入队的文件仍须供官方上传。用回环夹具核对上传期间取消、失败恢复草稿、原草稿重试及放弃的文件引用。入队回执、HTTP 结束和失败通知都不能单独作为删除依据。先确认官方上传或重试不再依赖原路径，再清理文件。若现有事件无法判定，列为 A3b 验收缺口。检查正常、失败、断开及停止后的临时文件。回退时停用 Images 路由，保留 A2b 和 N4c。
 
 ### 第二里程碑 · Pi 与 Orca 单聊
 
@@ -256,4 +258,5 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 - **A2a 真实主房间**　2026-12-22，pi-dots [`9ac0f33`](https://github.com/hoholidayx/pi-dots/commit/9ac0f3367441e135e7d7399aa2467c4f8c9e8182)，OpenAI Node SDK 7.59.0 通过内存 `fetch` 调用，关闭 SDK 重试。两次发送的本人回显都只含末项原文。直接引用在 3.933 秒返回 200，答案与原生来信 ID 对应。无引用答复于 2.901 秒到达原生事件流，SDK 按测试期限在 15.003 秒返回 504。开房前及停放时返回 503，工具续轮返回 400，均零投递。两条测试消息保留在远端。未启动 HTTP 服务，纯图仅做离线验证。
 - **A2b 独立 HTTP 离线**　2026-12-22，pi-dots 的 `http.ts` 复用 A2a，`service.ts` 独立管理本机服务。OpenAI Node SDK 7.59.0 关闭重试，经过真实 HTTP、H3c-2 实验 TUI 和合成房间验证模型列表、直接引用 200、工具续轮 400、无房间 503、无引用超时 504 和客户端取消。实收仅末项原文，三次发送共三次消息 POST。纯图 502 由双 socket 夹具单独验证。确认 SIGHUP 后进程仍健康，端口或进程归属不符时拒绝操作，重启换新连接，停止释放监听及临时目录。复核时补齐文字段白名单并修复请求体读取期间切换房间的问题。27 项专项连续五轮通过，类型检查、177 项单测、71 项集成及打包预检通过。详见 [pi-dots 的启动与回退说明](https://github.com/hoholidayx/pi-dots/blob/main/docs/dot-adapter.md#a2b-独立-http-服务)。
 - **A2b 真实主房间**　2026-12-22，pi-dots [`f34812a`](https://github.com/hoholidayx/pi-dots/blob/f34812a1aa3d986f591540fa393136975d31cb2a/docs/dot-adapter.md)。同一 SDK 通过独立 HTTP 服务与 H3c-2 实验 TUI 发送一条短消息。前台两段正文可见，屏幕未见历史和额外字段的测试标记。3.756 秒收到直接引用结果 200，随机短码匹配。工具、助手结尾及未知内容段均为 400，开房前和停放时为 503。测试消息保留在远端，服务已停止。
+- **A1 至 A2b 复核修订**　2026-12-22，pi-dots [`decd948`](https://github.com/hoholidayx/pi-dots/commit/decd948ce1566b1118ebe2a96ba1dc1aced21ff9)，仅做离线验证。H3c-2 回环验证同房恢复后复用 ID 不接纳旧答复。已匹配的答复只等命中时仍在途的发送核对 ID，取消释放等待。默认重试的 OpenAI Node SDK 在 502、503、504 场景分别只投递一次。32 项专项连续五轮通过，182 项单测通过，集成复跑 71 项通过。原真实主房间记录属于修订前版本。
 - **后续**　先按 A3a、A3b 验收图片生成和编辑，再由 N4d 核对 Pi 与 Orca 单聊的本轮输入和图文展示，直接使用原生适配器，无需启动 HTTP。多客户端共存、登录续期与插件回退仍待独立验收。
