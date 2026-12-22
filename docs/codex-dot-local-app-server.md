@@ -1,6 +1,6 @@
 # Codex Dot TUI Hook 与 Pi 多后端调度
 
-2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#dot-adapter-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。下一步做 A3b 图片编辑，再接入 Pi 与 Orca 单聊。
+2026-12-22 · H1 验证交互式 TUI 的快照，H2 增加来源和视图生命周期，H3a-1 增加只读前台房间查询，H3a-2 增加单独启用的纯文字发送，H3a-3 支持引用回复，控制 v2 只返回官方入队 ID。H3b 按需取图、H3c-1 单图和 H3c-2 多图已通过回环及真实主房间验收。独立 Dot Adapter 已完成 [N4a 至 N4c 和 A1](codex-dot-delivery-plan.md#单段验收记录)，[A2a 进程内文字调用](#dot-adapter-的-openai-兼容入口)已通过离线验收和真实主房间抽测。A2b 本机 HTTP 已通过 SDK、实验 TUI 回环和真实主房间验收。[A3a 图片生成](codex-dot-delivery-plan.md#a3-图片接口迁移) 已通过回环和真实主房间抽测。A3b 图片编辑和临时文件交接已通过回环及真实主房间抽测。单图与双图可按预览重绘，精确保色未通过。后续按[现有能力清单](codex-dot-delivery-plan.md#后续阶段可复用的现有能力)接入 Pi 与 Orca 单聊。
 
 **用户在 TUI 正常打开 Dot，Hook 从官方业务处理后的房间状态取得结构化消息。** 独立进程指单独启动的自编译 TUI。无需额外启动 Dot 客户端，也不读取终端画面。现有 ChatGPT、Orca 和系统 Codex 保持原入口。
 
@@ -153,11 +153,12 @@ H2 每行一个 UTF-8 JSON 对象，共有字段为 `version=2`、`event`、`seq
 用户选择在官方 TUI 业务层增加输入 Hook。保留现有的 `CODEX_DOT_HOOK_SOCKET` 单向 JSONL v2 事件流。新增 `CODEX_DOT_CONTROL_SOCKET` 双向 JSONL v2，按请求 ID 逐条响应。两条通道均由本机接收方先在私有目录监听不同的绝对路径，实验 TUI 主动连接。可单独启用，路径相同时只保留事件输出。控制异常、慢读或断开不改变事件连接和官方操作。控制通道仅在 TUI 初始化 Dot 状态时尝试一次，不做持久队列或后台服务。
 
 ```text
-pi-dots（后续接入）
+pi-dots 独立适配器
   ├─ events.sock  ◀── H2 快照、附件 ID、生命周期
   └─ control.sock ⇄ 控制 v2
        ├─ room.current   → 前台房间与代次
        ├─ message.send   → 文字或有序图片，可附引用 → 官方发送队列 → 入队 ID
+       ├─ message.send.paste → 临时图片 → 官方 PastedImages → 同一发送队列
        └─ image.download → 官方文件接口 → 临时路径
 ```
 
@@ -225,6 +226,14 @@ pi-dots（后续接入）
 
 开发阶段保留可见终端。N4g 再由运行适配器的宿主管理独立 PTY，PTY 只承载官方界面，业务交互走两个 socket。模拟按键仅用于验收。Orca 原生 Chat 仍是独立备选。
 
+### 临时图片交接
+
+Codex [`536a4b5`](https://github.com/hoholidayx/codex/commit/536a4b5f2b2b437a4309889502adf989413057e9) 新增可选控制方法 `message.send.paste`，调用方传 `{ images, text, paste: true }`。旧版会明确拒绝该方法。调用方拥有长期稳定路径时，沿用 `message.send`，不额外复制。
+
+- Hook 在阻塞线程调用 `clipboard_paste.rs` 的 `PastedImages::copy`，按序复制完成后交回既有派发入口。复制失败返回 `image_unavailable`，整组不入队。成功响应表示副本已交接且命令已入队。后续控制连接关闭不影响官方上传。
+- 首次提交保留控制正文原样。恢复草稿需要官方图片占位及对应 `TextElement`。验证时，缺失占位范围会导致 `prune_local_images_for_submission` 在手动重试时移除图片。现已给两种入口的可编辑草稿补齐范围，保留原有输入框提交逻辑。
+- 受管副本按 TUI 进程存活。成功上传、复制中途失败或放弃草稿都可能有副本留到正常退出。强制结束可能残留文件，N4g 可为实验 TUI 单独设置临时目录。下载文件仍由 H3b 管理，生命周期不同。
+
 ## Pi 调度与共享上下文
 
 独立模块位于 pi-dots 仓库的 `src/adapters/dots/`。已验证原生调用、进程内 Chat 转换和独立 HTTP 入口。下图的 Pi 单聊和调度器仍为后续设计。新链路暂不接入 Dots Bridge。调度器保留统一调用方式，Dot 连续来信和主动推送仍可独立接收。
@@ -261,7 +270,7 @@ Pi 调度器 → 进程内 OpenAI 兼容调用 ────┼→ Dot Adapter �
 - **A2 首版只认直接引用。** [A1b 的七轮回环对照](codex-dot-delivery-plan.md#单段验收记录)中，即使只有一个请求在等待，取下一条来信仍有三次误配。只认直接引用没有误配，但漏掉两次无引用答复。真实主房间也观察到无引用文字只进入事件流，取消后到达的直接引用仍可读取。普通文字和纯图都可能缺少 `reply_to`，同步调用可能因此超时。后续 Pi 单聊从原生事件读取这些消息。
 - 不支持的输入返回 400，零投递。Chat 的首条直接引用只有图片或无有效文字时返回 502，图文只取文字。无前台房间、通道断开、发送失败或归属冲突返回 503。入队或回复等待超时返回 504。进程内主动取消抛出取消原因。HTTP 在读完请求后开始计时，默认 60 秒，客户端断开会取消本地等待。502、503、504 响应带 `x-should-retry: false`。调用方仍可设置 `maxRetries: 0` 避免连接错误触发重发。取消只释放本次等待，已发送内容不重投，迟到的控制响应仍按序读取。首版不实现 Responses。
 - **A3a 图片生成**　`POST /v1/images/generations` 只派发 `prompt` 原文。复用 A1 的直接引用匹配，收到文字或明确的非图附件后继续等图。同一帧按展示顺序取第一条含图的直接引用，按附件 ID 去重，同条多图返回 502。后续独立消息留在事件流。按 ID 调用 Hook 下载，确认是可解码的静态 PNG 后返回 `{created, data: [{b64_json}]}`，不返回路径或文字。到期仅有关联文字或非图附件返回 502，无关联回复或下载超时返回 504。下载期间前台失效返回 503。独立服务不读写 Pi 的媒体目录。
-- A3b 按 [Bridge 迁移清单](codex-dot-delivery-plan.md#a3-图片接口迁移) 做图片编辑。上传及失败重试可能继续依赖临时输入文件，不能随 HTTP 请求结束立即删除。Chat 识图输入与 SSE 单独排期。
+- **A3b 图片编辑**　`POST /v1/images/edits` 按[迁移清单](codex-dot-delivery-plan.md#a3-图片接口迁移)读取 multipart，有序参考图与提示一起交给 `message.send.paste`。控制响应或连接结束后释放 API 暂存文件，取消 HTTP 等待不提前释放。官方 `PastedImages` 持有供上传和手动重试的副本。按本人回显的附件 ID 排除原图，新增结果沿用生图规则。旧版 TUI 缺少交接能力时返回 503，不重发。Chat 识图输入与 SSE 单独排期。
 
 ### Pi 图片处理与本地展示
 

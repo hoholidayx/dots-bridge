@@ -1,6 +1,6 @@
 # Codex Dot 分段交付与独立验收
 
-2026-12-22 · [架构与边界](codex-dot-local-app-server.md) · N4a 至 N4c 独立 Dot 适配器已通过回环和真实主房间验收，覆盖文字、引用、单图、双图及按需取图。H2 事件通道保持单向，控制 v2 发送只返回入队 ID。产品仍由用户在终端启动。A1 和 A2a 均已完成离线验收及真实主房间抽测，[A2b 独立 HTTP](#adapter-api-交付顺序) 已通过回环及真实主房间验收。[A3a 生图](#a3-图片接口迁移) 已通过回环和真实主房间抽测，下一步做 A3b 图片编辑。
+2026-12-22 · [架构与边界](codex-dot-local-app-server.md) · N4a 至 N4c 独立 Dot 适配器已通过回环和真实主房间验收，覆盖文字、引用、单图、双图及按需取图。H2 事件通道保持单向，控制 v2 发送只返回入队 ID。产品仍由用户在终端启动。A1 和 A2a 均已完成离线验收及真实主房间抽测，[A2b 独立 HTTP](#adapter-api-交付顺序) 已通过回环及真实主房间验收。[A3a 生图](#a3-图片接口迁移) 已通过回环和真实主房间抽测，A3b 图片编辑已通过回环与真实主房间单图、双图抽测。原图精确保色未通过。
 
 ## 怎样分批交付
 
@@ -111,7 +111,7 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 
 ## N4 pi-dots 适配器
 
-在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 的 `src/adapters/dots/` 独立开发。保持既有插件默认行为，不修改 Orca、Pi 核心和 Codex Hook。每段独立验收，沿用 `npm run typecheck`、`npm test`、`npm run test:integration`、`npm pack --dry-run`。协议以 Codex `69132d1` 的 `docs/dot-hook.md` 为准。
+在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 的 `src/adapters/dots/` 独立开发。保持既有插件默认行为，不修改 Orca 或 Pi 核心。每段独立验收，沿用 `npm run typecheck`、`npm test`、`npm run test:integration`、`npm pack --dry-run`。基础协议见 Codex `69132d1` 的 `docs/dot-hook.md`。临时文件交接需要支持 `message.send.paste` 的新实验构建。
 
 ### 第一里程碑 · 独立 Dot Adapter
 
@@ -142,7 +142,7 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 
 ### A3 图片接口迁移
 
-独立 HTTP 已提供模型列表、文字 Chat 与 `POST /v1/images/generations`。图片生成通过 N4c 按需取回原件，Chat 继续使用文字规则。下面的编辑接口和参考图上传属于 A3b 计划。
+独立 HTTP 已提供模型列表、文字 Chat 与 `POST /v1/images/generations`。`POST /v1/images/edits` 使用有序参考图和原文。两条图片接口通过 N4c 按需取回原件，Chat 继续使用文字规则。
 
 | 来源 | 迁移到 pi-dots 的部分 | 适配 TUI 时的差异 |
 | --- | --- | --- |
@@ -155,7 +155,25 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 
 **结果计数按消息。** TUI 没有跨消息的终答标记。首版取第一条含新增结果图的直接引用，同帧按展示顺序。该条按附件 ID 去重后只允许一张结果图，多张返回 502 `image_count_mismatch`。后续独立消息的图片留在原生事件流，不跨消息累加，也不靠静默期判定结束。分别回放同条双图、两条各一图、同一附件重放、文字后补图和旧请求迟到。
 
-**A3b 再验收上传。** 复用 H3c 的有序路径发送和 A3a 的取图处理。用单图和双图验证原顺序，拒绝混用字段、缺文件和截断输入，失败不发半份请求。HTTP 取消只结束等待，已入队的文件仍须供官方上传。用回环夹具核对上传期间取消、失败恢复草稿、原草稿重试及放弃的文件引用。入队回执、HTTP 结束和失败通知都不能单独作为删除依据。先确认官方上传或重试不再依赖原路径，再清理文件。若现有事件无法判定，列为 A3b 验收缺口。检查正常、失败、断开及停止后的临时文件。回退时停用 Images 路由，保留 A2b 和 N4c。
+**A3b 图片编辑**　`POST /v1/images/edits` 已接入临时图片交接。以下三项已完成离线验收。
+
+1. **解析输入。** 用 Node 的 `Response.formData()` 保留附件顺序。OpenAI Node SDK 7.59.0 内存请求对照已确认单图字段为 `image`、多图为重复的 `image[]`，数字和布尔选项为字符串。只做表单到现有选项的转换，验证混用字段、缺文件和截断输入时零投递。该方法会在内存中解析整个表单。
+2. **文件交接。** API 写出本次临时文件，用 `paste: true` 交给 TUI。成功入队表示官方已持有副本，API 可释放自己写出的原文件。取消 HTTP 等待与 `call.sent` 分离，覆盖复制未完成时取消、明确拒绝、未收到回执即断开与停止服务。后两种情况不能推断消息未发出，检查清理并避免重投。旧构建缺少此能力时不降级发送。无需跟踪官方草稿、上传进度或重试状态。
+3. **选取结果。** 从本轮本人回显保留输入附件 ID，在 A3a 的直接引用匹配中排除这些 ID。验证仅退回参考图、参考图与新图同条、先文字后新图、迟到和并发。ID 只能识别同一个附件，重新上传生成的新 ID 无法据此判定内容相同。回退时停用编辑入口，保留生图和原生收发。
+
+### 后续阶段可复用的现有能力
+
+按 Codex `69132d1`、本机 Pi 1.8.0 与已安装插件核对。表中的 Pi 与 Orca 联调仍待验收。
+
+| 阶段 | 已有能力 | 仍需适配 |
+| --- | --- | --- |
+| A3b、N4d 出图 | Codex 的 `clipboard_paste.rs` 管理临时副本，`app/dots/images.rs`、`sending.rs` 和 `dot/upload.rs` 系列负责顺序上传、已传部分复用、手动重试和确认 | 临时输入显式交接，稳定路径直传。文件来源和顺序由调用方确定 |
+| N4d 原文与模型 | Pi 的 `registerProvider`、`streamSimple`、`input`、`before_agent_start`、`context`、`session_before_compact` 和 `session_before_tree`。现有 pi-dots 的 `src/orca/journal.ts`、`binding.ts` 已能读取并核对受理记录 | Pi 事件不能单独证明 Orca 注入前原文。复用受理核对，拆开 `src/orca/images.ts` 中的旧四图限制和 Bridge 上传编码、摘要 |
+| N4d 会话图片 | 已安装的 pi-image-mrg 通过 `pi-image-mrg:resolve-v1` 提供 `storeUpload`、`saveReply` 和历史图片处理。Pi 另有 `ProviderConfig.images` 和 `generateImages` 供图片模型使用 | 单聊保留受管路径或占位。Pi 图片模型接口传图片块，按需接入，避免把 Base64 引入单聊历史 |
+| N4e 主动推送 | 官方 TUI 维护实时订阅、漏推补齐、分页、重连与回执。Pi 提供 `registerCommand`、`session_start`、`session_before_switch`、`session_before_fork`、`session_tree` 和 `session_shutdown`。现有 `src/pi/push.ts` 已注册 `/dots` | 复用命令入口，绑定仅指向一个会话和分支。区分首屏、失活、换绑与迟到事件。Hook 快照可能合并，不承诺离线补投 |
+| N4f、N5a–c 共享 | Pi 管理分支、模型切换与会话历史。显式 `sendMessage(..., {triggerTurn: false})` 在流式轮次结束后追加，`appendEntry` 可存扩展状态 | 实测 Pi 的 `convertToLlm` 对可见与隐藏的 custom 消息都生成 user。先验证助手角色、去重、压缩和重载，再谈共享。N5a/b 复用 N4d/f 的输入与结果测试 |
+| N4g、N6 运行 | 沿用官方交互式 TUI 的登录、房间选择和生命周期。已有 WorkSSD 独立构建、回环 PTY 对照和 HTTP 管理脚本 | 先手动启动。按需管理 PTY、独立 Home 与退出清理。HTTP 管理脚本不托管 TUI。多客户端、真实续期和强制退出恢复单独验证 |
+| N5d/e 调度 | Pi 的 `setModel` 支持跨轮切换，原生事件和会话媒体沿用 N4 | 同轮并发汇合、串行依赖和结果归属仍由调度层决定，单后端阶段不提前实现 |
 
 ### 第二里程碑 · Pi 与 Orca 单聊
 
@@ -261,4 +279,7 @@ Codex `8276ca4`、`ac7667c`、`acbdfd0` 分别记录独立进程握手、无终�
 - **A1 至 A2b 复核修订**　2026-12-22，pi-dots [`decd948`](https://github.com/hoholidayx/pi-dots/commit/decd948ce1566b1118ebe2a96ba1dc1aced21ff9)，仅做离线验证。H3c-2 回环验证同房恢复后复用 ID 不接纳旧答复。已匹配的答复只等命中时仍在途的发送核对 ID，取消释放等待。默认重试的 OpenAI Node SDK 在 502、503、504 场景分别只投递一次。32 项专项连续五轮通过，182 项单测通过，集成复跑 71 项通过。原真实主房间记录属于修订前版本。
 - **A3a 生图**　2026-12-22，pi-dots 基于 `decd948`。真实主房间三条合成请求均明确要求直接引用。原生纯图 32.654 秒取回 256×256 PNG，进程内图文同条 17.080 秒只返回图片，分条回复中首条文字未结束等待，SDK 经 HTTP 在 17.715 秒取回一张 360×240 PNG。分条来信分别在 4.322 和 16.700 秒直接引用同一条原消息。测试消息保留在远端，临时服务和 TUI 已退出。
 - **A3a 修订后离线验收**　pi-dots [`9898f3d`](https://github.com/hoholidayx/pi-dots/commit/9898f3de2f4bbabb0c109bab8a3b3aa0ee1f2348) 补齐截断 PNG、动画和下载期间前台失效处理。先文字后图片时，按匹配到图片的时点核对仍在途的发送，避免漏掉中间发起的同 ID 重试。SDK 经 H3c-2 合成房间回环，先文字再来图，实收一次消息提交、一次元数据查询、一次下载，取回 480×240 PNG。38 项专项连续五轮通过，类型检查、188 项单测、71 项集成和打包预检通过。详见 [pi-dots 生图验收](https://github.com/hoholidayx/pi-dots/blob/9898f3de2f4bbabb0c109bab8a3b3aa0ee1f2348/docs/dot-adapter.md#a3a--生图验收)。
-- **后续**　先按 A3b 验收图片编辑，再由 N4d 核对 Pi 与 Orca 单聊的本轮输入和图文展示，直接使用原生适配器，无需启动 HTTP。多客户端共存、登录续期与插件回退仍待独立验收。
+- **A3b 临时文件交接**　2026-12-22，Codex 基于 `69132d1`，pi-dots 基于 `9898f3d`。仅用隔离 Home、合成图片与回环服务。原生粘贴验证了官方副本可支持重试。首次 Hook 对照发现恢复草稿丢失图片，补齐占位范围后，双图入队即删除源文件并断开控制端，第二张上传失败，手动重试只补传第二张，原请求 ID 不变，最终按序提交一次。正常退出清空副本，强制终止对照留下两份，测试目录已清理。适配器实接实验 TUI 验证中文文件名、原文、两张图的回显 ID 和退出清理。常规七组、图片下载及上传专项通过，完整 TUI 7263 通过、10 跳过。未替换原实验二进制，未测试真实房间。
+- **A3b 图片编辑**　2026-12-22，pi-dots 基于 `9898f3d`，实验 TUI 同上。OpenAI Node SDK 7.59.0 用 `File` 与 `createReadStream` 各跑一轮，每轮合成房间收到两次消息提交和三份有序参考图。先回文字、再退回输入图、最后同条附加新图，两次均只下载新图并取回一张 480×240 PNG。46 项专项连续五轮、196 项单测、71 项集成、类型检查与打包预检通过。
+- **A3b 真实主房间**　2026-12-22，Codex [`536a4b5`](https://github.com/hoholidayx/codex/commit/536a4b5f2b2b437a4309889502adf989413057e9) 与 pi-dots [`b11c1d3`](https://github.com/hoholidayx/pi-dots/commit/b11c1d369f10230a38968455a8b4e407ded29661)。SDK 关闭重试，服务等待设为 140 秒。首次单图要求精确保色，Dot 表示原图读取失败，只回复文字，到期返回 502 `image_missing`。允许按预览重绘后，双图拼接 55.012 秒返回 480×120 PNG，单图互换 18.504 秒返回 240×120 PNG。两张结果均为直接引用，色块顺序正确，色值近似。退出后只读复核四份输入均可在发送端下载，接收端原图读取仍待确认。三条消息保留在远端，测试进程与临时文件已清理。详见 [pi-dots 编辑验收](https://github.com/hoholidayx/pi-dots/blob/b11c1d369f10230a38968455a8b4e407ded29661/docs/dot-adapter.md#a3b--编辑接口真实主房间验收)。
+- **后续**　N4d 核对 Pi 与 Orca 单聊的本轮输入和图文展示，直接使用原生适配器，无需启动 HTTP。多客户端共存、登录续期与插件回退仍待独立验收。
