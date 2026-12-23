@@ -4,15 +4,19 @@
 
 ## Novia Dot 验收单聊与本机 Server（2026-12-23）
 
-仅此 Bot 换用 [pi-dots `a99950e`](https://github.com/hoholidayx/pi-dots/commit/a99950e2502042063b38ca2464e40846d3554f87) 和本机 Server。Pi 共享模型目录新增 `pi-dots/pi-dots`，单聊选中 **Pi Dots**。旧 Bridge 收件配置已移出此 Bot。VPS、NAS、CC Switch 和其他 Bot 配置保持原状。若 CC Switch 重写模型目录，先核对该条目。
+2026-12-23 14:46–14:48，Novia Dot 验收 Bot 和本机 8787 托管 Server 均部署 [pi-dots `ba6c980`](https://github.com/hoholidayx/pi-dots/commit/ba6c980220e2a713a87ba4eaebec74476f4f2472)。主聊天绑定后，新建 Pi 支线直接接管，首条合成短码仅出现在支线。主聊天再执行一次 `/dots bind` 接回。重启 Server 和托管 TUI 后，原 Pi 自动重连。单独结束空闲的主聊天 Pi 进程，由桌面下一条输入启动新 Pi，未手动重绑就收到第二个短码，支线没有重复显示。两条合成测试消息保留在远端。已关闭验收支线，保留主聊天绑定。未重启整个 Orca 应用。
+
+**当前用法**　初次接入、主动接管或回退分支后，选中 Pi Dots 并执行 `/dots bind`。同一 Server 保留一个接收会话。插件重载或重启后，原单聊 Pi 进程运行且原房间就绪时自动续接。执行 `/dots unbind` 可取消。断线不补历史，不重发请求。若提交后断线，先在 Dot 侧确认是否已收到。仅收发新实时消息，重接前的直接引用可能缺少归属。
+
+**回退**　先在已绑定的主聊天解绑，再配套切回 [pi-dots `29e489d`](https://github.com/hoholidayx/pi-dots/commit/29e489d)。使用对应源码启动 Server、更新 Bot 的 `.pi/extensions/pi-dots` 并重新加载 Pi，恢复旧版手动绑定。原有全局 pi-image-mrg `ca716d8` 可继续使用，回图预览及原图链接不变。手机真机待验。
+
+Pi 共享模型目录新增 `pi-dots/pi-dots`，单聊选中 **Pi Dots**。旧 Bridge 收件配置已移出此 Bot。VPS、NAS、CC Switch 和其他 Bot 配置保持原状。若 CC Switch 重写模型目录，先核对该条目。
 
 2026-12-23 本机 `127.0.0.1:8787` 升级为 [pi-dots Server `1c83f82`](https://github.com/hoholidayx/pi-dots/commit/1c83f82c76a650442e43b607bce0ddb165ddc51b)，托管 [Codex `e0856a3`](https://github.com/hoholidayx/codex/commit/e0856a3d8c58f96b604ed1ac94e4a43662fb2ad0) 自动打开主房间，详见[本机运维](https://github.com/hoholidayx/codex/blob/d6df1c3afd5eccdb55ed332021829964512bdad1/docs/dot-operations.md)。原 Bot 插件配置未动。本轮仅从本机 Server 验收，两条合成消息保留在真实主房间。Chat 返回正确短码，原生图文入队后通过 SSE 收到直接引用并下载 PNG。
 
-在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。托管时可见 `pty`，`/health` 为 `ready` 后可在目标单聊执行 `/dots bind`。未设开机自启。TUI 单独退出后 Server 仍在，状态变为 `disconnected`。恢复托管用 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart`，服务已停止时改用 `start`。每次启动或重启都要指定该变量。回退手动模式时不带该变量执行 `restart`。重启会中断请求和绑定，旧进程未退出时先核对 PID 与 PTY。
+在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。托管时可见 `pty`，`/health` 为 `ready` 后可在目标单聊执行 `/dots bind`。未设开机自启。TUI 单独退出后 Server 仍在，状态变为 `disconnected`。恢复托管用 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart`，服务已停止时改用 `start`。每次启动或重启都要指定该变量。回退手动模式时不带该变量执行 `restart`。重启中断当前连接，原会话会自动恢复订阅。旧进程未退出时先核对 PID 与 PTY。
 
-2026-12-23 11:09，Orca 会话结束时按继承的 `ORCA_PROVIDER_TREE` 标记回收了 Server、Expect 和托管 TUI。11:13 用不含该标记的环境重新启动原版服务，确认 `ready`。[pi-dots `34c7aed`](https://github.com/hoholidayx/pi-dots/commit/34c7aed797d8f48a0924714bf2d76f987e761232) 已在后台启动入口移除该标记。独立回环验收中，Orca 完成回收后三个进程仍在，`stop` 正常清理。8787 保持本次恢复的进程，下次新建服务时自动使用修复。若再出现同类停机，按[托管排障步骤](https://github.com/hoholidayx/codex/blob/c6476f0be0e37ec4a60dd8a7804d728bdc8921eb/docs/dot-operations.md#故障处理与回退)核对。
-
-回退时先解绑，停用新版扩展，从这次的本机回退副本恢复原扩展与工作区配置，重新加载 Pi 并切回原模型。共享目录仅撤销本次新增的 Provider，保留后续配置变更。
+2026-12-23 11:09，Orca 会话结束时按继承的 `ORCA_PROVIDER_TREE` 标记回收了 Server、Expect 和托管 TUI。11:13 用不含该标记的环境重新启动原版服务，确认 `ready`。[pi-dots `34c7aed`](https://github.com/hoholidayx/pi-dots/commit/34c7aed797d8f48a0924714bf2d76f987e761232) 已在后台启动入口移除该标记。独立回环验收中，Orca 完成回收后三个进程仍在，`stop` 正常清理。本次部署已包含该修复。若再出现同类停机，按[托管排障步骤](https://github.com/hoholidayx/codex/blob/c6476f0be0e37ec4a60dd8a7804d728bdc8921eb/docs/dot-operations.md#故障处理与回退)核对。
 
 2026-12-22 桌面复验通过。真实单聊文字和图文各入队一次，各显示一条回信。两轮之间相隔超过 6 分钟，沿用原订阅。手动解绑、重绑和退出实验 TUI 后自动解绑均通过。Server 保留运行，已保存的回图可继续预览。
 
