@@ -10,6 +10,8 @@
 
 在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。托管时可见 `pty`，`/health` 为 `ready` 后可在目标单聊执行 `/dots bind`。未设开机自启。TUI 单独退出后 Server 仍在，状态变为 `disconnected`。恢复托管用 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart`，服务已停止时改用 `start`。每次启动或重启都要指定该变量。回退手动模式时不带该变量执行 `restart`。重启会中断请求和绑定，旧进程未退出时先核对 PID 与 PTY。
 
+2026-12-23 11:09，Orca 会话结束时按继承的 `ORCA_PROVIDER_TREE` 标记回收了 Server、Expect 和托管 TUI。11:13 用不含该标记的环境重新启动原版服务，确认 `ready`。[pi-dots `34c7aed`](https://github.com/hoholidayx/pi-dots/commit/34c7aed797d8f48a0924714bf2d76f987e761232) 已在后台启动入口移除该标记。独立回环验收中，Orca 完成回收后三个进程仍在，`stop` 正常清理。8787 保持本次恢复的进程，下次新建服务时自动使用修复。若再出现同类停机，按[托管排障步骤](https://github.com/hoholidayx/codex/blob/c6476f0be0e37ec4a60dd8a7804d728bdc8921eb/docs/dot-operations.md#故障处理与回退)核对。
+
 回退时先解绑，停用新版扩展，从这次的本机回退副本恢复原扩展与工作区配置，重新加载 Pi 并切回原模型。共享目录仅撤销本次新增的 Provider，保留后续配置变更。
 
 2026-12-22 桌面复验通过。真实单聊文字和图文各入队一次，各显示一条回信。两轮之间相隔超过 6 分钟，沿用原订阅。手动解绑、重绑和退出实验 TUI 后自动解绑均通过。Server 保留运行，已保存的回图可继续预览。
