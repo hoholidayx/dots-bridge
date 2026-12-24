@@ -4,6 +4,8 @@
 
 **[S1 至 S4](#s1-至-s4-常驻-server) 已通过离线验收，S3a、S3b 和 S4 均完成真实主房间抽测。[N4d-1 固定入口与 N4d-2 原文发送](#n4d-图文单聊)已通过离线验收。[N4d-3 绑定与回信](#n4d-图文单聊)已完成回环与真实桌面文字验收。** N4d-4 已验证桌面图文和模拟手机路径，手机真机另验。N4d-5 已通过 Pi RPC 和真实 Orca 验收 Bot 联调，房间使用本机模拟。CC Switch 管理固定入口，后端选择留在 Pi。Orca 走 Dot 默认异步，入队即结束当前轮。N4e 已通过双进程验收和 [Novia Dot 部署复验](https://github.com/hoholidayx/pi-dots/blob/8c93fcd8bba6d3535a68552e3d5d49e5efb01283/docs/dot-adapter.md#n4e-桌面部署复验)。
 
+**N4f 持久化收件箱已部署。** Pi 或 Orca 退出后，已绑定的 Server 继续接收实时推送。原会话恢复后按序补收。真实房间已验证文字重投去重和图片缓存，见[部署与验收](../DEPLOYMENT.md#novia-dot-单聊与本机-server2026-12-24)。
+
 **一期只打通 Dot 独立运行。** N4g 已用真实自编译 TUI 和回环房间验证脱离 Pi、Orca 和启动终端独立收发，本机 8787 已切换托管模式并通过真实主房间验收。Dot 远端继续维护自己的上下文。二期再做 Pi 跨轮共享和多后端调度。
 
 **所有入口共用一个 Dot。** ChatGPT、Codex、标准 API 和 Pi 单聊共用同一主房间及远端上下文，不按客户端、会话或任务隔离消息。切换 Pi 分支或重新绑定不会清空 Dot 的记忆。S4 的请求匹配和 N4e 的单聊绑定只决定本地回包与展示位置。
@@ -30,6 +32,7 @@
 | N4a–c、A1–A3 | 独立 Dot Adapter 与首版 OpenAI 兼容调用，已验收 | Hook v2 双通道 |
 | S1–S4 | 常驻 Server 顶层的标准 API 与原生异步接口共享连接 | N4a–c、A1–A3 |
 | N4d–e | Plugin 接管固定模型入口，Orca 单聊异步收发与绑定 | S4；输入核对可先用合成记录测试 |
+| N4f | Server 持久化来信，原绑定恢复后逐条确认 | N4e，Server 在线 |
 | N4g | Server 管理实验 TUI 的独立 PTY 与回退 | 手动启动链路通过后再做 |
 | N5 | 同一 Pi 分支多模型共享已接纳结果 | 先用合成事件，实接依赖 H2 与对应的 H3 能力 |
 | N6 | 多客户端共存、回退和实机验证 | 各能力按需独立执行 |
@@ -155,7 +158,7 @@ A1 至 A3 已在 Adapter 目录验收。[OpenAI 兼容层](codex-dot-local-app-s
 | P1 | A3a 生图 | 先核对真实来图能否关联到本次请求，再验收 `POST /v1/images/generations`。仅返回一张实际结果图，文字和非图片附件不进入结果 |
 | P1 | A3b 图片编辑 | `POST /v1/images/edits` 复用 A3a 的结果处理。验证参考图顺序、临时文件的存活期和清理，输入图不作为答案 |
 | P2 | S1 至 S4 | 先完成 Server 分层、TUI 重新接入、原生消息和事件接口、双入口共存 |
-| P2 | N4d、N4e、N4g | Plugin 通过 Server 原生接口接入 Orca 单聊，验证异步收发和会话绑定。Server 接管独立 PTY |
+| P2 | N4d–N4g | Plugin 通过 Server 原生接口接入 Orca 单聊，验证异步收发和会话绑定。Server 接管独立 PTY |
 
 **A1 与 A2 结论。** A2 首版只接受直接引用。单个请求等待期间也会收到主动插话和上一轮迟到的答复，不启用取下一条来信的模式。无引用答复仍可从原生事件流接纳，N4d 保留异步收发。A2a 由调用方管理等待期限与取消。首条直接引用为纯图时返回 502，图文只返回文字，原生事件仍保留附件。
 
@@ -203,7 +206,7 @@ S1 只搬移职责。S2–S4 使用合成 socket、临时回环和 SDK 分别验
 | A3b、N4d 出图 | Codex 的 `clipboard_paste.rs` 管理临时副本，`app/dots/images.rs`、`sending.rs` 和 `dot/upload.rs` 系列负责顺序上传、已传部分复用、手动重试和确认 | 临时输入显式交接，稳定路径直传。文件来源和顺序由调用方确定 |
 | N4d 原文与模型 | Pi 的 `registerProvider`、`streamSimple`、`input`、`before_agent_start`、`context`、`session_before_compact` 和 `session_before_tree`。现有 pi-dots 的 `src/orca/journal.ts`、`binding.ts` 已能读取并核对受理记录 | Pi 事件不能单独证明 Orca 注入前原文。复用受理核对，拆开 `src/orca/images.ts` 中的旧四图限制和 Bridge 上传编码、摘要 |
 | N4d 会话图片 | 已安装的 pi-image-mrg 通过 `pi-image-mrg:resolve-v1` 提供 `storeUpload`、`saveReply` 和历史图片处理。Pi 另有 `ProviderConfig.images` 和 `generateImages` 供图片模型使用 | 单聊保留受管路径或占位。Pi 图片模型接口传图片块，按需接入，避免把 Base64 引入单聊历史 |
-| N4e 主动推送 | 官方 TUI 维护实时订阅、漏推补齐、分页、重连与回执。Pi 提供 `registerCommand`、`session_start`、`session_before_switch`、`session_before_fork`、`session_tree` 和 `session_shutdown`。现有 `src/pi/push.ts` 已注册 `/dots` | 复用命令入口，绑定仅指向一个会话和分支。区分首屏、失活、换绑与迟到事件。Hook 快照可能合并，不承诺离线补投 |
+| N4e 主动推送 | 官方 TUI 维护实时订阅、漏推补齐、分页、重连与回执。Pi 提供 `registerCommand`、`session_start`、`session_before_switch`、`session_before_fork`、`session_tree` 和 `session_shutdown`。现有 `src/pi/push.ts` 已注册 `/dots` | 复用命令入口，绑定仅指向一个会话和分支。区分首屏、失活、换绑与迟到事件。Hook 快照可能合并。N4f 只补收已落库的来信 |
 | 二期 N5a–c 共享 | Pi 管理分支、模型切换与会话历史。显式 `sendMessage(..., {triggerTurn: false})` 在流式轮次结束后追加，`appendEntry` 可存扩展状态 | 实测 Pi 的 `convertToLlm` 对可见与隐藏的 custom 消息都生成 user。先验证助手角色、去重、压缩和重载，再谈共享。N5a/b 复用 N4d 的输入与结果测试 |
 | N4g、N6 运行 | 沿用官方交互式 TUI 的登录、房间选择和生命周期。已有 WorkSSD 独立构建、回环 PTY 对照和 HTTP 管理脚本 | 管理脚本保留手动模式，N4g 由 Server 按需管理独立 PTY、Home 与退出清理。多客户端、真实续期和强制退出恢复单独验证 |
 | N5d/e 调度 | 沿用 N4 的原生事件和会话媒体。由 Plugin 在固定入口下选择实际后端 | 同轮并发汇合、串行依赖和结果归属仍由调度层决定，单后端阶段不提前实现 |
@@ -231,13 +234,14 @@ N4d-2 用合成绑定隔离验证发送。N4d-3 由当前插件实例持有一�
 | 阶段 | 实现范围 | 通过标准 |
 | --- | --- | --- |
 | **N4e 绑定生命周期（离线和桌面复验通过）** | 同一 Server 以 SSE 连接协调唯一绑定，Plugin 管理 Pi 会话和分支归属。重启自动恢复、显式覆盖已通过桌面实测 | 停放、断线、换绑、回退和重载不串会话。内部切换后端不解绑，Plugin 退出不影响 Server。未绑定期间不自动补投 |
+| **N4f 持久化收件箱（真实房间通过）** | SQLite 存储符合归属的推送，按绑定隔离。Pi 按投递键核对当前分支记录再确认 | 重连按序补收，已写入但确认失败时不重复展示。未收到的上游历史不重放 |
 | **N4g 运行与回退（回环与主房间通过）** | 由 Server 管理自编译 TUI 的独立 PTY、Home、启停与回退 | 无 Pi 和 Orca 时也能开房、收发。停止托管时释放本次资源，手动 TUI 和官方客户端仍可用 |
 
 **N4g 最短链路**　沿用服务管理命令和当前双 socket。显式启动托管时复用官方 `/dot` 开房流程，终端只承载界面。启动不发送消息，不解析屏幕，不模拟按键派发。`ready` 仍以 Hook 前台视图为准。退出不自动重投或拉起，保留手动接入。用隔离 Home、合成登录和回环房间验证真实 TUI、HTTP 收发、重复启动、停止、重启、断开和回退。真实账号验收另列。
 
 ## N5 Pi 共享上下文与多后端调度
 
-**二期。** 原 N4f 不再单独开发。N4d-5 已验证助手角色、图片占位、切模、重载和摘要。剩余的进程重启恢复、分支回退与展示中断归 N5b，检查每条已接纳回复只出现一次，不变成用户指令，入队状态不入上下文。N4 完成后由调度器复用其输入、展示和共享路径，先不开发其他 Adapter、并行派发、通用历史重建或长期附件恢复。
+**二期。** 原计划的本地上下文恢复归入 N5b。N4f 编号现用于持久化收件箱。N4d-5 已验证助手角色、图片占位、切模、重载和摘要。剩余的进程重启恢复、分支回退与展示中断归 N5b，检查每条已接纳回复只出现一次，不变成用户指令，入队状态不入上下文。N4 完成后由调度器复用其输入、展示和共享路径，先不开发其他 Adapter、并行派发、通用历史重建或长期附件恢复。
 
 ### N5a 只给 Dot 指定的当前输入
 

@@ -2,11 +2,25 @@
 
 本页记录 Novia 的阿里云 VPS 部署拓扑、Pi 接入、分层验收和恢复步骤。示例中的主机、证书路径和回调 URL 使用实际部署值。
 
-## Novia Dot 验收单聊与本机 Server（2026-12-23）
+## Novia Dot 单聊与本机 Server（2026-12-24）
+
+2026-12-24 13:27（上海），本机 8787 托管 Server 和 Novia Dot 验收 Bot 的 pi-dots 扩展均部署 [pi-dots `ab3eae2`](https://github.com/hoholidayx/pi-dots/commit/ab3eae262c6955849b1d82b037e8c9d152a794da)。原房间和绑定保留，托管 TUI 已重启。原单聊 Pi 唤醒后已加载新版。验收结束时 Server 为 ready，bound 和 online 均为 true，pending、failed、isolated 均为 0。Orca 空闲回收策略未改。
+
+**真实收件验收**　2026-12-24 13:35–13:36，原 Pi 已被回收。真实主房间两条独立短码先后入库，均未投递。通过 Orca 向原聊天发送本地命令 `/dots` 唤醒 Pi，没有重新绑定。仅针对首条测试记录的首次 ACK 注入一次失败。重连后两条分别投递 2 次和 1 次，Pi 助手记录、Orca 可见助手记录和聊天读取均按顺序各出现一次。两条均已确认，积压和异常为零，临时触发器已删除并通过 SQLite 完整性检查。测试消息保留在真实房间和聊天。
+
+**真实图片补收**　2026-12-24 13:39–13:40，原 Pi 离线时 Server 收到一条带图推送，确认投递前已缓存 2,853,979 字节 PNG。唤醒原单聊后仅投递一次，Orca 可见助手记录一条。940 × 940 WebP 预览与 1254 × 1254 PNG 原图均能解码。读取聊天中「查看原图」的目标文件，SHA-256 与离线缓存一致，确认后 Server 已清除该缓存。用户已确认收到图片。验收时 Mac 锁屏，本轮未实测桌面点击「查看原图」。
+
+**补收**　保留原绑定，原单聊 Pi 再次启动后会自动续接。Server 在线时先保存符合归属的实时推送，离线图片尝试预取。按入库顺序逐条交付，Pi 检查当前分支已写入的投递记录后确认。确认成功即清除收件箱内的正文和图片，去重记录保留 30 天。主动解绑或接管会隔离旧积压。Pi 离线时 bound 为 true、online 为 false 属正常状态。可在原聊天输入 `/dots` 唤醒 Pi。不要为了补收再次执行 `/dots bind`。升级前遗漏的消息、Server 或上游离线期间未收到的消息不补发。
+
+**检查**　在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。若 pending 增长，先核对原房间和 online。failed 表示图片、分支或展示结果需核对，isolated 是旧归属的未确认数量。二者均不自动删除。确认后清理的图片仅限收件箱缓存，聊天中的原图和预览继续由 pi-image-mrg 管理。low_disk 或 storage_error 为真时先检查可用空间、权限和 `~/.local/state/pi-dots/8787/inbox.sqlite` 完整性。勿直接删除、覆盖运行库或重置绑定。排除故障后按原托管方式执行 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart`，再核对状态。
+
+**验证和回退**　类型检查、239 项单元测试、90 项集成测试和打包预检通过。用临时数据库、模拟 Hook 与隔离 Pi RPC 验证 ACK 丢失、Pi 退出、离线引用及图片、重启后去重补收、旧绑定隔离。真实桌面过夜补收尚未验证。回退前先核对积压，配套切回 `ba6c980` 的 Server 和 Bot 扩展并重载 Pi，保留现有绑定及收件库。旧版只接实时消息，无法消费积压。
+
+### 2026-12-23 部署记录
 
 2026-12-23 14:46–14:48，Novia Dot 验收 Bot 和本机 8787 托管 Server 均部署 [pi-dots `ba6c980`](https://github.com/hoholidayx/pi-dots/commit/ba6c980220e2a713a87ba4eaebec74476f4f2472)。主聊天绑定后，新建 Pi 支线直接接管，首条合成短码仅出现在支线。主聊天再执行一次 `/dots bind` 接回。重启 Server 和托管 TUI 后，原 Pi 自动重连。单独结束空闲的主聊天 Pi 进程，由桌面下一条输入启动新 Pi，未手动重绑就收到第二个短码，支线没有重复显示。两条合成测试消息保留在远端。已关闭验收支线，保留主聊天绑定。未重启整个 Orca 应用。
 
-**当前用法**　初次接入、主动接管或回退分支后，选中 Pi Dots 并执行 `/dots bind`。同一 Server 保留一个接收会话。插件重载或重启后，原单聊 Pi 进程运行且原房间就绪时自动续接。执行 `/dots unbind` 可取消。断线不补历史，不重发请求。若提交后断线，先在 Dot 侧确认是否已收到。仅收发新实时消息，重接前的直接引用可能缺少归属。
+**当时用法**　初次接入、主动接管或回退分支后，选中 Pi Dots 并执行 `/dots bind`。同一 Server 保留一个接收会话。插件重载或重启后，原单聊 Pi 进程运行且原房间就绪时自动续接。执行 `/dots unbind` 可取消。断线不补历史，不重发请求。若提交后断线，先在 Dot 侧确认是否已收到。仅收发新实时消息，重接前的直接引用可能缺少归属。
 
 **回退**　先在已绑定的主聊天解绑，再配套切回 [pi-dots `29e489d`](https://github.com/hoholidayx/pi-dots/commit/29e489d)。使用对应源码启动 Server、更新 Bot 的 `.pi/extensions/pi-dots` 并重新加载 Pi，恢复旧版手动绑定。原有全局 pi-image-mrg `ca716d8` 可继续使用，回图预览及原图链接不变。手机真机待验。
 
