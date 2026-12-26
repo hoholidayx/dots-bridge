@@ -2,7 +2,33 @@
 
 本页记录 Novia 的阿里云 VPS 部署拓扑、Pi 接入、分层验收和恢复步骤。示例中的主机、证书路径和回调 URL 使用实际部署值。
 
-## Novia Dot 单聊与本机 Server（2026-12-24）
+## Novia Dot 单聊与本机 Server（2026-12-26）
+
+### N4i 绑定时按需启动（2026-12-26 上海时间）
+
+12:05 Mac 重启后，本机 8787 未启动，原单聊两次绑定失败。12:40 从 pi-dots 目录执行 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- start`，原订阅自行恢复。12:52 使用 [pi-dots `f84eecb`](https://github.com/hoholidayx/pi-dots/commit/f84eecbbf6274e32f8f75394141407d4980fb408) 完成真实冷启动，Novia Dot 与 8787 Server 均已加载。12:54 将审查后的 [`2e78521`](https://github.com/hoholidayx/pi-dots/commit/2e78521ec8b82dfbe7ce91e2411d96fe58e2719a) 安装到同一 Bot。运行时代码只改了重复绑定时的提示，下一次 Pi 启动或重载后显示“当前单聊已连接 Dot 房间，无需重新绑定。”
+
+**触发条件**　本人执行 `/dots bind` 或原绑定 Pi 启动、断线续接时，插件核验单聊与归属，调用现有管理脚本复用或启动服务，等房间就绪再订阅。已绑定时无需解绑或换绑。与 N4h 来信唤醒分开控制。Mac 重启后首次触发前仍有离线窗口。仅 TUI 退出时检查登录和运行日志，确认无在途请求后按原方式手动重启服务。
+
+**配置与停用**　`~/.local/state/pi-dots/8787/auto-start.json` 权限 600。三个绝对路径分别为 `workspace`（Novia Dot 的 `~/.orca/bots/pi-dots` 展开路径）、`serverRoot`（`/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots`）和 `tuiRoot`（`/Volumes/WorkSSD/projects/codex`）。检修停服前先移走该配置，否则新版插件断线后会尝试恢复。回退时停用该配置并将 Bot 插件换回 `b61238f` 后重载。保留 `auto-wake`、绑定和收件库。
+
+**验证**　类型检查、242 项单测、94 项集成测试和打包预检通过。隔离 Pi RPC 和模拟 TUI 验证冷启动、断线续接、并发启动、端口冲突和旧归属拒绝。重复绑定测试确认原归属不变。
+
+**实机复测**　确认无在途请求后退出空闲 Pi，停止 Server 和托管 TUI，确认进程与监听全部消失。通过原单聊的本地 `/dots wake` 发起冷启动，1.90 秒看到 waiting，5.84 秒房间 ready，6.05 秒订阅恢复。保留 Pi 单独停止 Server，5.60 秒后自动恢复。两次均核对原房间、绑定 ID 和订阅进程。检查独立进程组、标准流和 SIGHUP 后仍为 ready，bound、online 均为 true，pending、failed、isolated 均为 0。未重启整台 Mac，也未发上游测试消息。
+
+### N4h 来信自动唤醒（2026-12-24 17:15 上海时间）
+
+本机 8787 托管 Server 与 Novia Dot 验收 Bot 当时部署 [pi-dots `b61238f`](https://github.com/hoholidayx/pi-dots/commit/b61238fd0b4b487cec6060271a6ce5b475a03646)。两端源码一致，沿用原绑定、收件库和 Orca 空闲回收策略。仅此端口启用自动唤醒。未修改 Orca、Codex TUI、VPS 或其他 Bot。
+
+**使用**　已绑定的房间有正常积压、原 Pi 不在线时，Server 等待 2 秒后核对本机单聊、工作区、会话代次和归属。Orca 运行、原 Pi 已退出且聊天空闲时，通过本机 CLI 发送固定命令 `/dots wake`。聊天会多一条可见的用户命令，插件不显示帮助提示，不把唤醒命令转发给 Dot。连续来信共用一次唤醒。Orca 完全退出、Mac 休眠、上游未送达均不保证即时展示。
+
+**检查**　在 `/Volumes/WorkSSD/projects/pi/pi_extensions/pi-dots` 执行 `npm run dots:http -- status`。查看 `wake.enabled`、`wake.state`、`wake.last` 和 `online`。accepted 只代表受理，connected 代表订阅恢复。最终以消息 ACK、pending 和 failed 为准。受理后等待 15 秒，失败后按 30 秒、2 分钟、10 分钟的间隔重试，最长每 10 分钟一次。busy 时核对 Pi 进程与会话，unverified 时核对绑定、默认档案、单聊和插件，cli_error 或 app_offline 时检查 Orca 是否可用。可在原聊天手动执行 `/dots wake`，不要重新绑定。
+
+**开关与回退**　启动时读取 `~/.local/state/pi-dots/8787/auto-wake` 空标志文件。移除该标志后用 `DOTS_TUI_ROOT=/Volumes/WorkSSD/projects/codex npm run dots:http -- restart` 恢复被动补收。重新启用时创建同名空文件再按原方式重启。重启会中断连接，先确认无在途请求。需要版本回退时，停用该标志并将 Server 和插件配套切回 `39cbcf9`，重新加载 Pi，保留原绑定与数据库。
+
+**验证**　类型检查、242 项单元测试、91 项集成测试和打包预检均通过。模拟测试覆盖离线积压、重启、订阅恢复、解绑、换绑、身份失效、应用退出和超时重试。Orca 1.4.320 实机验证时，结束原聊天空闲 Pi，真实房间两条独立文字共触发一次唤醒。从首条入库至两条全部 ACK 约 4.4 秒，两条均只展示一次。再次结束空闲 Pi 后，锁屏状态下收到一条图片，独立触发第二次唤醒。从图片入库到 ACK 为 4.4 秒。940 × 940 WebP 和 1254 × 1254 PNG 均解码成功，原图 2,468,100 字节，SHA-256 与离线缓存一致。两次均只多一条可见命令，无帮助行。三条来信各展示一次，Pi 本地展示用量均为零。未测桌面点击、自然过夜回收或上游离线重放。
+
+### N4f 持久化收件箱（2026-12-24 13:27 上海时间）
 
 2026-12-24 13:27（上海），本机 8787 托管 Server 和 Novia Dot 验收 Bot 的 pi-dots 扩展均部署 [pi-dots `ab3eae2`](https://github.com/hoholidayx/pi-dots/commit/ab3eae262c6955849b1d82b037e8c9d152a794da)。原房间和绑定保留，托管 TUI 已重启。原单聊 Pi 唤醒后已加载新版。验收结束时 Server 为 ready，bound 和 online 均为 true，pending、failed、isolated 均为 0。Orca 空闲回收策略未改。
 
